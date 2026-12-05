@@ -15,6 +15,7 @@ frontend/dist/
 frontend/build/
 
 # OS / Editor
+
 .DS_Store
 Thumbs.db
 .vscode/
