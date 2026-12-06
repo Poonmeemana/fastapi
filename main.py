@@ -1,55 +1,36 @@
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
+from typing import Iterator, NoReturn
 
-from fastapi import Depends, FastAPI, HTTPException, Response, status
+from fastapi import FastAPI, HTTPException, Query, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
-from sqlalchemy.orm import Session
+from sqlalchemy.engine import Connection
+from sqlalchemy.exc import DBAPIError, IntegrityError
 
-import database_models
-from database import engine, session
-from models import Product, ProductCreate, ProductUpdate
-
-# ตั้งเป็น False ถ้าไม่ต้องการข้อมูลตัวอย่างตอนตารางว่าง
-SEED_SAMPLE_DATA = True
-
-SAMPLE_PRODUCTS = [
-    {"name": "Phone", "description": "Budget phone", "price": 99.99, "quantity": 10},
-    {"name": "Laptop", "description": "Gaming laptop", "price": 999.99, "quantity": 6},
-]
-
-
-def get_db():
-    db = session()
-    try:
-        yield db
-    finally:
-        db.close()
-
-
-def init_db() -> None:
-    database_models.Base.metadata.create_all(bind=engine)
-    db = session()
-    try:
-        if SEED_SAMPLE_DATA and db.query(database_models.Product).count() == 0:
-            db.add_all(database_models.Product(**p) for p in SAMPLE_PRODUCTS)
-            db.commit()
-
-        # ซิงก์ลำดับ id ของ PostgreSQL ให้ตรงกับข้อมูลจริง
-        # (กันปัญหา id ซ้ำ ถ้าเคยใส่ id เองมาก่อน)
-        db.execute(
-            text(
-                "SELECT setval(pg_get_serial_sequence('product', 'id'), "
-                "COALESCE((SELECT MAX(id) FROM product), 0) + 1, false)"
-            )
-        )
-        db.commit()
-    finally:
-        db.close()
+import repository as repo
+from database import engine
+from models import (
+    Category,
+    CategoryCreate,
+    CategoryValue,
+    LowStockItem,
+    Product,
+    ProductCreate,
+    ProductUpdate,
+    StockChange,
+    StockMovement,
+    StockResult,
+    Supplier,
+    SupplierCreate,
+    TopIssuedItem,
+)
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    init_db()
+    # เช็กการเชื่อมต่อตั้งแต่เริ่ม ถ้ายังไม่ได้สร้างฐานข้อมูล ให้รัน: python database/init_db.py
+    with engine.connect() as conn:
+        conn.execute(text("SELECT 1"))
     yield
 
 
@@ -68,15 +49,37 @@ app.add_middleware(
 )
 
 
-def get_or_404(db: Session, product_id: int) -> database_models.Product:
-    db_product = (
-        db.query(database_models.Product)
-        .filter(database_models.Product.id == product_id)
-        .first()
-    )
-    if not db_product:
-        raise HTTPException(status_code=404, detail="ไม่พบสินค้า")
-    return db_product
+def translate_db_error(exc: DBAPIError) -> NoReturn:
+    """แปลง error จาก SQL Server (รวมรหัสที่ THROW ใน stored procedure) เป็น HTTP error"""
+    message = str(exc.orig)
+    if "(50001)" in message:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "ไม่พบสินค้า") from exc
+    if "(50002)" in message:
+        raise HTTPException(status.HTTP_409_CONFLICT, "สต็อกไม่เพียงพอ") from exc
+    if "(50003)" in message:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "จำนวนต้องมากกว่า 0") from exc
+    if isinstance(exc, IntegrityError):
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "ข้อมูลซ้ำหรือไม่ถูกต้อง เช่น SKU/ชื่อซ้ำ หรือไม่พบหมวดหมู่/ผู้จัดจำหน่ายที่เลือก",
+        ) from exc
+    raise exc
+
+
+@contextmanager
+def db() -> Iterator[Connection]:
+    try:
+        with engine.connect() as conn:
+            yield conn
+    except DBAPIError as exc:
+        translate_db_error(exc)
+
+
+def require_product(conn: Connection, product_id: int) -> dict:
+    product = repo.get_product(conn, product_id)
+    if product is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "ไม่พบสินค้า")
+    return product
 
 
 @app.get("/")
@@ -84,38 +87,107 @@ def greet():
     return {"status": "ok", "service": "Product Inventory API"}
 
 
+# ---------- สินค้า ----------
 @app.get("/products", response_model=list[Product])
-def get_all_products(db: Session = Depends(get_db)):
-    return db.query(database_models.Product).order_by(database_models.Product.id).all()
+def get_all_products():
+    with db() as conn:
+        return repo.list_products(conn)
 
 
 @app.get("/products/{product_id}", response_model=Product)
-def get_product(product_id: int, db: Session = Depends(get_db)):
-    return get_or_404(db, product_id)
+def get_product(product_id: int):
+    with db() as conn:
+        return require_product(conn, product_id)
 
 
 @app.post("/products", response_model=Product, status_code=status.HTTP_201_CREATED)
-def add_product(product: ProductCreate, db: Session = Depends(get_db)):
-    db_product = database_models.Product(**product.model_dump())
-    db.add(db_product)
-    db.commit()
-    db.refresh(db_product)
-    return db_product
+def add_product(payload: ProductCreate):
+    with db() as conn:
+        new_id = repo.create_product(conn, payload.model_dump())
+        return require_product(conn, new_id)
 
 
 @app.put("/products/{product_id}", response_model=Product)
-def update_product(product_id: int, product: ProductUpdate, db: Session = Depends(get_db)):
-    db_product = get_or_404(db, product_id)
-    for field, value in product.model_dump().items():
-        setattr(db_product, field, value)
-    db.commit()
-    db.refresh(db_product)
-    return db_product
+def update_product(product_id: int, payload: ProductUpdate):
+    with db() as conn:
+        current = require_product(conn, product_id)
+        # ฟิลด์ที่ client ไม่ได้ส่งมา (เช่น sku, category) ให้คงค่าเดิม
+        merged = {**current, **payload.model_dump(exclude_unset=True)}
+        repo.update_product(conn, product_id, merged)
+        return require_product(conn, product_id)
 
 
 @app.delete("/products/{product_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_product(product_id: int, db: Session = Depends(get_db)):
-    db_product = get_or_404(db, product_id)
-    db.delete(db_product)
-    db.commit()
+def delete_product(product_id: int):
+    with db() as conn:
+        repo.deactivate_product(conn, product_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# ---------- สต็อก ----------
+@app.post("/products/{product_id}/receive", response_model=StockResult)
+def receive_stock(product_id: int, payload: StockChange):
+    with db() as conn:
+        quantity = repo.receive_stock(conn, product_id, payload.quantity, payload.reason)
+        return {"quantity": quantity}
+
+
+@app.post("/products/{product_id}/issue", response_model=StockResult)
+def issue_stock(product_id: int, payload: StockChange):
+    with db() as conn:
+        quantity = repo.issue_stock(conn, product_id, payload.quantity, payload.reason)
+        return {"quantity": quantity}
+
+
+@app.get("/products/{product_id}/movements", response_model=list[StockMovement])
+def get_movements(product_id: int):
+    with db() as conn:
+        require_product(conn, product_id)
+        return repo.list_movements(conn, product_id)
+
+
+# ---------- หมวดหมู่ / ผู้จัดจำหน่าย ----------
+@app.get("/categories", response_model=list[Category])
+def get_categories():
+    with db() as conn:
+        return repo.list_categories(conn)
+
+
+@app.post("/categories", response_model=Category, status_code=status.HTTP_201_CREATED)
+def add_category(payload: CategoryCreate):
+    with db() as conn:
+        return repo.create_category(conn, payload.name)
+
+
+@app.get("/suppliers", response_model=list[Supplier])
+def get_suppliers():
+    with db() as conn:
+        return repo.list_suppliers(conn)
+
+
+@app.post("/suppliers", response_model=Supplier, status_code=status.HTTP_201_CREATED)
+def add_supplier(payload: SupplierCreate):
+    with db() as conn:
+        return repo.create_supplier(conn, payload.model_dump())
+
+
+# ---------- รายงาน ----------
+@app.get("/reports/low-stock", response_model=list[LowStockItem])
+def low_stock_report():
+    with db() as conn:
+        return repo.low_stock_report(conn)
+
+
+@app.get("/reports/value-by-category", response_model=list[CategoryValue])
+def value_by_category_report():
+    with db() as conn:
+        return repo.value_by_category_report(conn)
+
+
+@app.get("/reports/top-issued", response_model=list[TopIssuedItem])
+def top_issued_report(
+    days: int = Query(30, ge=1, le=3650),
+    top: int = Query(3, ge=1, le=20),
+):
+    with db() as conn:
+        return repo.top_issued_report(conn, days, top)
