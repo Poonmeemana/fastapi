@@ -1,23 +1,23 @@
 # Product Inventory System
 
-A full-stack inventory management app: track products, receive and issue stock with a full audit trail, and view reports on low stock, inventory value and best-selling items.
+A full-stack inventory management app: track products, receive and issue stock with a ledger of every quantity change, and view reports on low stock, inventory value and best-selling items.
 
 - **Backend:** FastAPI + SQL Server. Business rules live in T-SQL stored procedures.
 - **Frontend:** Next.js 16 (App Router) with TanStack Query, TanStack Table, react-hook-form, Zod, Zustand and shadcn/ui.
 - **UI language:** Thai (th-TH), with prices in THB and times in Asia/Bangkok.
 
-### Who uses it
+---
 
-The app is an internal system built around the needs of different teams:
+## Scenarios the app is designed for
 
-| Team | Need | Where it's handled |
+| Scenario | What's needed | Where it's handled |
 |---|---|---|
-| Warehouse | Record goods coming in and going out, with a reason | Receive / issue dialogs |
-| Sales | Know what's in stock before selling; can't sell more than exists | Live stock levels, server-side stock check |
-| Purchasing | Know what to reorder and how much | Low-stock report with shortage per product |
-| Management | See inventory value and best-selling items | Value-by-category and top-issued reports |
-| Customers | Browse products and prices online | Public catalog (`/catalog`), indexable by search engines |
-| Auditors | Trace every stock change | Add-only movement history with time and reason |
+| Goods arrive or leave the warehouse | Record the movement with a reason | Receive / issue dialogs |
+| Selling an item | Know what's in stock; never sell more than exists | Live stock levels, stock check in the database |
+| Deciding what to reorder | Which products are low, and by how much | Low-stock report with the shortage per product |
+| Reviewing the business | Inventory value and best-selling items | Value-by-category and top-issued reports |
+| Browsing products online | Public product list that search engines can index | Public catalog (`/catalog`) |
+| Checking a stock level | How the current quantity came about | Stock ledger per product, with time and reason |
 
 ---
 
@@ -49,47 +49,34 @@ The app is an internal system built around the needs of different teams:
 | Skill | How it's used in this project |
 |---|---|
 | **Python** | The REST API: FastAPI with Pydantic validation and SQLAlchemy (`main.py`, `models.py`, `repository.py`) |
-| **Node.js** | Runs the Next.js server, which renders the catalog on each request and fetches data from the API |
-| **Web services / RESTful API** | Resource-based URLs (`/products/{id}/movements`), correct verbs (GET / POST / PUT / DELETE) and status codes (201, 204, 404, 409, 422), JSON error bodies, OpenAPI docs at `/docs` |
+| **Node.js** (runtime only) | Next.js runs on Node.js and renders the catalog on the server for each request. There is no separate Node.js API; the REST API is written in Python. |
+| **Web services / RESTful API** | Resource-based URLs (`/products/{id}/movements`), standard verbs (GET / POST / PUT / DELETE) and status codes (201, 204, 404, 409, 422), JSON error bodies, OpenAPI docs at `/docs` |
 
 ### Database
 
 | Skill | How it's used in this project |
 |---|---|
 | **Microsoft SQL Server** | The only data store; connected through pyodbc / ODBC Driver 18 |
-| **Database design** | 4 related tables with primary and foreign keys, `CHECK` constraints, defaults, a filtered unique index and covering indexes |
-| **Stored procedures** | 8 procedures with transactions, `TRY/CATCH`, row locking (`UPDLOCK`) and custom error codes |
+| **Database design** | 4 related tables with primary and foreign keys, `CHECK` constraints, defaults, a filtered unique index, and indexes designed for the history and report queries |
+| **Stored procedures** | 8 procedures; the stock-changing ones use transactions, `TRY/CATCH`, row locking (`UPDLOCK`) and custom error codes |
 | **Complex queries** | Multi-table `LEFT JOIN`s, `GROUP BY` with aggregates, CTEs, and the `ROW_NUMBER() OVER (PARTITION BY ...)` window function |
 
-Full details are in [Database design](#database-design).
-
-### AI tools
-
-| Tool | How it was used |
-|---|---|
-| **Claude Code** | Used as a pair programmer for this project: reading the codebase, planning features, writing and refactoring code, running type checks / lint / builds, testing the API, capturing the screenshots and drafting this README. All output was reviewed before committing. |
-
+See [Database design](#database-design) and the full reference in [docs/database-design.md](docs/database-design.md).
 
 ---
 
 ## Screenshots
 
-<!-- Save images to docs/screenshots/ using the file names below -->
-
 ### Products dashboard
-<!-- Summary cards + product table with search, sorting and pagination -->
 ![Products dashboard](docs/screenshots/products-dashboard.png)
 
 ### Add / edit product
-<!-- Product form dialog: SKU, category, supplier, price, stock, reorder level -->
 ![Product form](docs/screenshots/product-form.png)
 
 ### Receive / issue stock
-<!-- Stock dialog in "issue" mode showing current stock -->
 ![Stock dialog](docs/screenshots/stock-dialog.png)
 
 ### Stock movement history
-<!-- History sheet with RECEIVE / ISSUE / ADJUST badges -->
 ![Movement history](docs/screenshots/movement-history.png)
 
 ### Reports: low stock
@@ -102,11 +89,9 @@ Full details are in [Database design](#database-design).
 ![Top issued report](docs/screenshots/report-top-issued.png)
 
 ### Public catalog
-<!-- /catalog page with category filter -->
 ![Public catalog](docs/screenshots/public-catalog.png)
 
 ### API documentation (Swagger UI)
-<!-- http://localhost:8000/docs -->
 ![Swagger UI](docs/screenshots/api-docs.png)
 
 ---
@@ -121,8 +106,8 @@ Full details are in [Database design](#database-design).
 
 **Stock**
 - Receive and issue stock, each with an optional reason.
-- Issuing more than is available is blocked both in the form and in the database. Row locking prevents two users from overselling at the same time.
-- Every change is recorded in a history log (`RECEIVE` / `ISSUE` / `ADJUST`). Editing a quantity directly is logged as an adjustment.
+- Issuing more than is available is blocked both in the form and in the database. Row locking stops two simultaneous requests from overselling.
+- Every quantity change is recorded in a stock ledger (`RECEIVE` / `ISSUE` / `ADJUST`) with the time and reason. Editing a quantity directly is recorded as an adjustment.
 
 **Reports**
 - **Low stock:** products below their reorder level, sorted by how many units are missing.
@@ -164,16 +149,16 @@ Full details are in [Database design](#database-design).
 
 - **`main.py`:** defines the routes and translates database errors into HTTP responses.
 - **`repository.py`:** runs all SQL and stored procedure calls.
-- **Stored procedures:** hold the business rules. Each one manages its own transaction, which is why the database connection runs in AUTOCOMMIT mode.
+- **Stored procedures:** hold the business rules. The write procedures control their own transactions, so the database connection runs in AUTOCOMMIT mode and Python never opens a second one.
 
-Custom SQL Server error codes map to HTTP status codes:
+Database errors map to HTTP status codes:
 
 | SQL error | HTTP | Meaning |
 |---|---|---|
 | 50001 | 404 | Product not found |
 | 50002 | 409 | Not enough stock |
 | 50003 | 422 | Quantity must be greater than 0 |
-| Integrity violation | 409 | Duplicate SKU or name, or an invalid category or supplier |
+| Constraint violation | 409 | Duplicate SKU, duplicate category / supplier name, or a category / supplier that doesn't exist |
 
 ---
 
@@ -192,6 +177,9 @@ Custom SQL Server error codes map to HTTP status codes:
 │   ├── schema.sql          # tables, constraints, indexes
 │   ├── procedures.sql      # stored procedures
 │   └── seed.sql            # sample data
+├── docs/
+│   ├── database-design.md  # full database reference
+│   └── screenshots/
 └── web/                    # Next.js frontend
     ├── app/                # routes: / , /reports , /catalog
     ├── components/
@@ -212,12 +200,33 @@ Custom SQL Server error codes map to HTTP status codes:
 
 ### Prerequisites
 
-- Python 3.10+
-- Node.js 20+
-- SQL Server (local or in a container) with a SQL login
-- [ODBC Driver 18 for SQL Server](https://learn.microsoft.com/sql/connect/odbc/download-odbc-driver-for-sql-server)
+- **Python 3.12 or 3.13.** Avoid 3.14 for now: `pyodbc` may not have a prebuilt package for it yet, and `pip install` then fails trying to compile it.
+- **Node.js 20.9+** (required by Next.js 16)
+- **Docker** to run SQL Server (or an existing SQL Server with a SQL login)
+- [**ODBC Driver 18 for SQL Server**](https://learn.microsoft.com/sql/connect/odbc/download-odbc-driver-for-sql-server)
 
-### 1. Configure the backend
+### 1. Start SQL Server in Docker
+
+```bash
+docker run -d --name inventory-sql \
+  -e "ACCEPT_EULA=Y" \
+  -e "MSSQL_SA_PASSWORD=YourStrong_Passw0rd" \
+  -p 1433:1433 \
+  -v inventory-sql-data:/var/opt/mssql \
+  mcr.microsoft.com/mssql/server:2022-latest
+```
+
+PowerShell (one line):
+
+```powershell
+docker run -d --name inventory-sql -e "ACCEPT_EULA=Y" -e "MSSQL_SA_PASSWORD=YourStrong_Passw0rd" -p 1433:1433 -v inventory-sql-data:/var/opt/mssql mcr.microsoft.com/mssql/server:2022-latest
+```
+
+- **Password rule:** at least 8 characters, using at least three of: uppercase letters, lowercase letters, digits, symbols. If it's too weak, the container stops right after starting (see `docker logs inventory-sql`).
+- **Data is kept** in the named volume `inventory-sql-data`, even if the container is removed.
+- Later, start it again with `docker start inventory-sql`.
+
+### 2. Configure the backend
 
 ```bash
 python -m venv .venv
@@ -229,18 +238,18 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-Copy `.env.example` to `.env` and fill in your database credentials:
+Copy `.env.example` to `.env`. Use the same password as `MSSQL_SA_PASSWORD`:
 
 ```env
 DB_SERVER=localhost
 DB_PORT=1433
 DB_NAME=InventoryDB
 DB_USER=sa
-DB_PASSWORD=YOUR_STRONG_PASSWORD
+DB_PASSWORD=YourStrong_Passw0rd
 DB_DRIVER=ODBC Driver 18 for SQL Server
 ```
 
-### 2. Create the database
+### 3. Create the database
 
 ```bash
 python database/init_db.py           # create or update (safe to re-run)
@@ -249,7 +258,7 @@ python database/init_db.py --reset   # drop the database and rebuild it from scr
 
 This creates the tables, stored procedures and sample data (Thai products, categories and suppliers).
 
-### 3. Run the API
+### 4. Run the API
 
 ```bash
 uvicorn main:app --reload
@@ -258,7 +267,7 @@ uvicorn main:app --reload
 - API: http://localhost:8000
 - Swagger UI: http://localhost:8000/docs
 
-### 4. Run the frontend
+### 5. Run the frontend
 
 ```bash
 cd web
@@ -279,42 +288,53 @@ NEXT_PUBLIC_SITE_URL=http://localhost:3000   # used for canonical / Open Graph U
 
 ## API reference
 
-| Method | Endpoint | Description |
-|---|---|---|
-| GET | `/products` | List active products |
-| GET | `/products/{id}` | Get one product |
-| POST | `/products` | Create a product (`quantity` is the starting stock) |
-| PUT | `/products/{id}` | Update a product (a quantity change is logged as `ADJUST`) |
-| DELETE | `/products/{id}` | Hide a product (soft delete) |
-| POST | `/products/{id}/receive` | Receive stock: `{ quantity, reason? }` |
-| POST | `/products/{id}/issue` | Issue stock: `{ quantity, reason? }` |
-| GET | `/products/{id}/movements` | Stock history, newest first (max 200) |
-| GET / POST | `/categories` | List or create categories |
-| GET / POST | `/suppliers` | List or create suppliers |
-| GET | `/reports/low-stock` | Products below their reorder level |
-| GET | `/reports/value-by-category` | Inventory value per category |
-| GET | `/reports/top-issued?days=30&top=3` | Most-issued products per category |
+| Method | Endpoint | Description | Success | Errors |
+|---|---|---|---|---|
+| GET | `/products` | List active products | 200 | |
+| GET | `/products/{id}` | Get one product | 200 | 404 |
+| POST | `/products` | Create a product (`quantity` is the starting stock) | 201 | 409, 422 |
+| PUT | `/products/{id}` | Update a product (a quantity change is recorded as `ADJUST`) | 200 | 404, 409, 422 |
+| DELETE | `/products/{id}` | Hide a product (soft delete) | 204 | 404 |
+| POST | `/products/{id}/receive` | Receive stock: `{ quantity, reason? }` | 200 | 404, 422 |
+| POST | `/products/{id}/issue` | Issue stock: `{ quantity, reason? }` | 200 | 404, 409, 422 |
+| GET | `/products/{id}/movements` | Stock ledger, newest first (max 200) | 200 | 404 |
+| GET | `/categories` | List categories | 200 | |
+| POST | `/categories` | Create a category: `{ name }` | 201 | 409, 422 |
+| GET | `/suppliers` | List suppliers | 200 | |
+| POST | `/suppliers` | Create a supplier: `{ name, phone?, email? }` | 201 | 409, 422 |
+| GET | `/reports/low-stock` | Products below their reorder level | 200 | |
+| GET | `/reports/value-by-category` | Inventory value per category | 200 | |
+| GET | `/reports/top-issued?days=30&top=3` | Most-issued products per category (`days` 1–3650, `top` 1–20) | 200 | 422 |
 
-> Timestamps are stored and returned in UTC without a timezone suffix (e.g. `2026-12-05T17:01:44`). The frontend reads them as UTC and shows them in Asia/Bangkok time.
+- **404:** product not found or already deleted. **409:** duplicate data or not enough stock. **422:** invalid input.
+- Errors return `{ "detail": "..." }`. For 422 validation errors from FastAPI, `detail` is a list of field errors.
+- Timestamps are stored and returned in UTC without a timezone suffix (e.g. `2026-12-05T17:01:44`). The frontend reads them as UTC and shows them in Asia/Bangkok time.
+
+Example: issuing more than is in stock returns 409 and changes nothing.
+
+```bash
+curl -i -X POST http://localhost:8000/products/1/issue \
+  -H "Content-Type: application/json" \
+  -d '{"quantity": 9999, "reason": "test"}'
+```
+
+```http
+HTTP/1.1 409 Conflict
+content-type: application/json
+
+{"detail":"สต็อกไม่เพียงพอ"}
+```
 
 ---
 
 ## Database design
 
-The database is **SQL Server**. It is built from three scripts in `database/`, which `init_db.py` runs in order:
-
-| Script | Contents |
-|---|---|
-| `schema.sql` | Tables, constraints and indexes. Safe to re-run: each object is created only if missing. |
-| `procedures.sql` | Stored procedures (`CREATE OR ALTER`) |
-| `seed.sql` | Sample data, inserted only when the `products` table is empty |
-
-### Entity-relationship diagram
+Four tables in SQL Server. Products optionally belong to one category and one supplier, and every stock quantity change is written to `stock_movements`.
 
 ```mermaid
 erDiagram
-    categories ||--o{ products : "groups"
-    suppliers  ||--o{ products : "supplies"
+    categories |o--o{ products : "groups"
+    suppliers  |o--o{ products : "supplies"
     products   ||--o{ stock_movements : "has history"
 
     categories {
@@ -337,8 +357,8 @@ erDiagram
         DECIMAL(12_2) price
         INT quantity
         INT reorder_level
-        INT category_id FK
-        INT supplier_id FK
+        INT category_id FK "nullable"
+        INT supplier_id FK "nullable"
         BIT is_active
         DATETIME2 created_at
         DATETIME2 updated_at
@@ -354,247 +374,7 @@ erDiagram
     }
 ```
 
-A product can have no category and no supplier (both foreign keys allow NULL). Every product can have many stock movements.
-
-### Which procedures use which tables
-
-Solid arrows write data; dotted arrows only read.
-
-```mermaid
-flowchart LR
-    subgraph Writes
-        CP[sp_CreateProduct]
-        UP[sp_UpdateProduct]
-        DP[sp_DeactivateProduct]
-        RS[sp_ReceiveStock]
-        IS[sp_IssueStock]
-    end
-    subgraph Tables
-        P[(products)]
-        M[(stock_movements)]
-        C[(categories)]
-        S[(suppliers)]
-    end
-    subgraph Reports
-        R1[sp_GetLowStockReport]
-        R2[sp_GetInventoryValueByCategory]
-        R3[sp_GetTopIssuedByCategory]
-    end
-    CP -- "INSERT" --> P
-    CP -- "INSERT RECEIVE" --> M
-    UP -- "UPDATE" --> P
-    UP -- "INSERT ADJUST" --> M
-    DP -- "is_active = 0" --> P
-    RS -- "quantity +" --> P
-    RS -- "INSERT RECEIVE" --> M
-    IS -- "quantity −" --> P
-    IS -- "INSERT ISSUE" --> M
-    P -.-> R1
-    C -.-> R1
-    S -.-> R1
-    P -.-> R2
-    C -.-> R2
-    M -.-> R3
-    P -.-> R3
-    C -.-> R3
-```
-
-### Tables
-
-#### `categories`
-
-| Column | Type | Null | Default | Notes |
-|---|---|---|---|---|
-| `id` | `INT IDENTITY` | No | auto | Primary key |
-| `name` | `NVARCHAR(100)` | No | | Unique (`UQ_categories_name`) |
-| `created_at` | `DATETIME2(0)` | No | `SYSUTCDATETIME()` | UTC |
-
-#### `suppliers`
-
-| Column | Type | Null | Default | Notes |
-|---|---|---|---|---|
-| `id` | `INT IDENTITY` | No | auto | Primary key |
-| `name` | `NVARCHAR(150)` | No | | Unique (`UQ_suppliers_name`) |
-| `phone` | `NVARCHAR(30)` | Yes | | |
-| `email` | `NVARCHAR(150)` | Yes | | |
-| `created_at` | `DATETIME2(0)` | No | `SYSUTCDATETIME()` | UTC |
-
-#### `products`
-
-| Column | Type | Null | Default | Notes |
-|---|---|---|---|---|
-| `id` | `INT IDENTITY` | No | auto | Primary key |
-| `sku` | `NVARCHAR(50)` | Yes | | Unique when set (filtered index `UX_products_sku`) |
-| `name` | `NVARCHAR(200)` | No | | |
-| `description` | `NVARCHAR(1000)` | No | `N''` | |
-| `price` | `DECIMAL(12,2)` | No | | `CHECK (price >= 0)` |
-| `quantity` | `INT` | No | `0` | `CHECK (quantity >= 0)`: stock can never go negative |
-| `reorder_level` | `INT` | No | `5` | `CHECK (reorder_level >= 0)`; below this is "low stock" |
-| `category_id` | `INT` | Yes | | FK → `categories.id` |
-| `supplier_id` | `INT` | Yes | | FK → `suppliers.id` |
-| `is_active` | `BIT` | No | `1` | `0` means soft-deleted (hidden) |
-| `created_at` | `DATETIME2(0)` | No | `SYSUTCDATETIME()` | UTC |
-| `updated_at` | `DATETIME2(0)` | No | `SYSUTCDATETIME()` | Set by every procedure that changes the row |
-
-#### `stock_movements`
-
-Add-only log: rows are never updated or deleted.
-
-| Column | Type | Null | Default | Notes |
-|---|---|---|---|---|
-| `id` | `BIGINT IDENTITY` | No | auto | Primary key; `BIGINT` because this table grows fastest |
-| `product_id` | `INT` | No | | FK → `products.id` |
-| `movement_type` | `VARCHAR(10)` | No | | `RECEIVE`, `ISSUE` or `ADJUST` |
-| `quantity_change` | `INT` | No | | Positive = in, negative = out |
-| `quantity_after` | `INT` | No | | Stock level after this movement; `CHECK (>= 0)` |
-| `reason` | `NVARCHAR(200)` | Yes | | Free text, e.g. "ขายหน้าร้าน" |
-| `created_at` | `DATETIME2(0)` | No | `SYSUTCDATETIME()` | UTC |
-
-The `CK_stock_movements_type` check ties the type to the sign of the change:
-
-| `movement_type` | Allowed `quantity_change` | Created by |
-|---|---|---|
-| `RECEIVE` | `> 0` | `sp_ReceiveStock`, or `sp_CreateProduct` for the starting stock |
-| `ISSUE` | `< 0` | `sp_IssueStock` |
-| `ADJUST` | `<> 0` | `sp_UpdateProduct` when the quantity is edited directly |
-
-### Indexes
-
-| Index | Table | Columns | Why |
-|---|---|---|---|
-| `UX_products_sku` | `products` | `sku` **UNIQUE**, `WHERE sku IS NOT NULL` | SKUs must be unique, but many products may have no SKU |
-| `IX_products_category` | `products` | `category_id` INCLUDE `price, quantity, is_active` | Covers the value-by-category report without reading the full table |
-| `IX_products_supplier` | `products` | `supplier_id` | Speeds up supplier joins |
-| `IX_stock_movements_product_created` | `stock_movements` | `product_id, created_at DESC` INCLUDE `movement_type, quantity_change, quantity_after` | One product's history, newest first |
-| `IX_stock_movements_type_created` | `stock_movements` | `movement_type, created_at` INCLUDE `product_id, quantity_change` | "Issued in the last N days" for the top-issued report |
-
-Primary keys are clustered indexes; the unique constraints on category and supplier names create their own indexes.
-
-### Stored procedures
-
-| Procedure | Parameters | What it does | Errors |
-|---|---|---|---|
-| `sp_CreateProduct` | `@Name, @Description, @Price, @InitialQuantity, @Sku, @ReorderLevel, @CategoryId, @SupplierId` | Inserts the product and, if the starting stock is above 0, a `RECEIVE` movement ("สต็อกเริ่มต้น"). Returns the new `id`. | Constraint errors (duplicate SKU, bad FK) |
-| `sp_UpdateProduct` | `@Id` + same fields, with `@Quantity` | Locks the row, updates it, and logs an `ADJUST` movement when the quantity changed | 50001 |
-| `sp_DeactivateProduct` | `@Id` | Soft delete: sets `is_active = 0` | 50001 |
-| `sp_ReceiveStock` | `@ProductId, @Quantity, @Reason` | Locks the row, adds stock, logs `RECEIVE`, returns the new quantity | 50001, 50003 |
-| `sp_IssueStock` | `@ProductId, @Quantity, @Reason` | Locks the row, checks there is enough stock, subtracts it, logs `ISSUE`, returns the new quantity | 50001, 50002, 50003 |
-| `sp_GetLowStockReport` | — | Active products with `quantity < reorder_level`, with category and supplier (3-table `LEFT JOIN`), sorted by shortage | — |
-| `sp_GetInventoryValueByCategory` | — | `COUNT`, `SUM(quantity)` and `SUM(quantity * price)` per category (`GROUP BY`); uncategorised products are grouped as "(ไม่ระบุหมวดหมู่)" | — |
-| `sp_GetTopIssuedByCategory` | `@Days = 30, @TopN = 3` | CTE totals issues in the period, then `ROW_NUMBER() OVER (PARTITION BY category ORDER BY units DESC)` keeps the top N per category | — |
-
-Categories and suppliers are created with a plain `INSERT ... OUTPUT INSERTED.*` from `repository.py`, as there is no business rule to enforce beyond the unique name.
-
-### Product lifecycle
-
-```mermaid
-stateDiagram-v2
-    [*] --> Active: sp_CreateProduct
-    Active --> Active: receive / issue / edit
-    Active --> Inactive: sp_DeactivateProduct
-    Inactive --> [*]
-    note right of Active
-        Every change writes a row
-        to stock_movements
-    end note
-    note right of Inactive
-        Hidden from product lists, the catalog,
-        the low-stock and value reports.
-        Further changes return error 50001.
-        History is kept, and past issues still
-        count in the top-issued report.
-    end note
-```
-
-### Inside `sp_IssueStock`
-
-```mermaid
-flowchart TD
-    A(["EXEC sp_IssueStock"]) --> B{"@Quantity > 0?"}
-    B -- no --> E3[["THROW 50003 → HTTP 422"]]
-    B -- yes --> C["BEGIN TRANSACTION"]
-    C --> D["SELECT quantity WITH (UPDLOCK, ROWLOCK)"]
-    D --> F{"Product exists and is active?"}
-    F -- no --> E1[["ROLLBACK, THROW 50001 → HTTP 404"]]
-    F -- yes --> G{"quantity ≥ @Quantity?"}
-    G -- no --> E2[["ROLLBACK, THROW 50002 → HTTP 409"]]
-    G -- yes --> H["UPDATE products: quantity − @Quantity"]
-    H --> I["INSERT stock_movements: ISSUE, −@Quantity"]
-    I --> J["COMMIT"]
-    J --> K(["Return new quantity → HTTP 200"])
-```
-
-`sp_ReceiveStock` follows the same steps without the stock check.
-
-### How the top-issued report is built
-
-```mermaid
-flowchart LR
-    A[("stock_movements")] --> B["Filter: movement_type = 'ISSUE' and within @Days"]
-    B --> C["CTE issued: SUM units per product, JOIN products"]
-    C --> D["CTE ranked: ROW_NUMBER() OVER (PARTITION BY category_id ORDER BY units_issued DESC)"]
-    D --> E["Keep rank_in_category ≤ @TopN"]
-    E --> F["LEFT JOIN categories for the name"]
-```
-
-### Custom error codes
-
-The procedures raise these with `THROW`; the API turns them into HTTP responses.
-
-| Code | Message | HTTP |
-|---|---|---|
-| 50001 | ไม่พบสินค้า (product not found or already deleted) | 404 |
-| 50002 | สต็อกไม่เพียงพอ (not enough stock) | 409 |
-| 50003 | จำนวนต้องมากกว่า 0 (quantity must be greater than 0) | 422 |
-
-### Transactions and concurrency
-
-Every procedure that writes data follows the same pattern:
-
-```sql
-SET NOCOUNT ON;
-BEGIN TRY
-    BEGIN TRANSACTION;
-
-    SELECT @Current = quantity
-    FROM dbo.products WITH (UPDLOCK, ROWLOCK)   -- lock this product's row
-    WHERE id = @ProductId AND is_active = 1;
-
-    -- validate, UPDATE products, INSERT INTO stock_movements
-
-    COMMIT TRANSACTION;
-END TRY
-BEGIN CATCH
-    IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
-    THROW;   -- pass the error on to the API
-END CATCH
-```
-
-- **No lost updates:** `UPDLOCK` makes a second request for the same product wait until the first one commits. Two people can't both issue the last item.
-- **All or nothing:** the stock change and its history row are saved together or not at all.
-- **The database owns the transactions:** the SQLAlchemy engine runs in `AUTOCOMMIT` mode, so Python never wraps a second transaction around a procedure.
-
-How issuing stock works from start to finish:
-
-```mermaid
-sequenceDiagram
-    participant UI as Next.js
-    participant API as FastAPI
-    participant DB as SQL Server
-    UI->>API: POST /products/1/issue {quantity: 3}
-    API->>DB: EXEC sp_IssueStock @ProductId=1, @Quantity=3
-    DB->>DB: BEGIN TRAN, lock row (UPDLOCK)
-    alt enough stock
-        DB->>DB: UPDATE products, INSERT stock_movements (ISSUE, -3)
-        DB->>DB: COMMIT
-        DB-->>API: SELECT new quantity
-        API-->>UI: 200 {quantity}
-    else not enough stock
-        DB->>DB: ROLLBACK, THROW 50002
-        DB-->>API: error 50002
-        API-->>UI: 409 "สต็อกไม่เพียงพอ"
-    end
-```
+`category_id` and `supplier_id` are nullable, so a product can have no category and no supplier. Every movement belongs to exactly one product.
 
 ### Design decisions
 
@@ -603,18 +383,43 @@ sequenceDiagram
 | `NVARCHAR` for text | Stores Thai text correctly |
 | `DECIMAL(12,2)` for money | No floating-point rounding errors |
 | All times in UTC (`SYSUTCDATETIME()`) | One timezone in storage; the frontend converts to Asia/Bangkok |
-| Soft delete (`is_active`) | Products with history can't be hard-deleted (foreign key), and history must be kept |
-| `quantity` stored on `products` **and** `quantity_after` in each movement | Current stock is a fast single-row read; the log still lets you rebuild or audit any past level |
-| Rules in both `CHECK` constraints and procedures | Procedures give friendly error codes; constraints are the last line of defence if anything writes to the tables directly |
+| Soft delete (`is_active`) | Products with history can't be hard-deleted (foreign key), and their history must be kept |
+| `quantity` stored on `products` **and** `quantity_after` in each movement | Current stock is a single-row read; the ledger still shows the stock level after every change |
+| Rules in both `CHECK` constraints and procedures | Procedures return clear error codes; constraints still protect the data if something writes to the tables directly |
+| Business rules in stored procedures | Stock checks, locking and ledger writes happen in one place, in one transaction |
 
-### Sample data (`seed.sql`)
+**Full reference:** [docs/database-design.md](docs/database-design.md) covers:
+- every table's columns and constraints, and all indexes
+- all 8 stored procedures and the custom error codes
+- transactions and row locking
+- diagrams of which procedures use which tables, the product lifecycle, the `sp_IssueStock` logic and the top-issued report query
+- the sample data
 
-- 3 categories: อุปกรณ์อิเล็กทรอนิกส์, อุปกรณ์เสริม, เครื่องใช้สำนักงาน
-- 2 suppliers
-- 7 products with SKUs `ELEC-001`–`002`, `ACC-001`–`002`, `OFF-001`–`003`
-- 9 sales (`ISSUE`) and 1 restock (`RECEIVE`), so every report has data straight after setup
+---
 
-Products are created through the stored procedures, so the sample history is real rather than inserted by hand.
+## Known limitations
+
+- **No authentication.** Anyone who can reach the app can change data, and the stock ledger records what changed and when, but not who.
+- **No automated tests.** Changes were checked by type checking, linting, production builds and manual testing against the API.
+- **Development-only database settings.** The app connects as `sa` with `TrustServerCertificate=yes`. A real deployment should use a dedicated login with only the permissions it needs, and a trusted TLS certificate.
+- **SKUs of deleted products can't be reused.** Soft-deleted products keep their SKU, and the unique index still includes them.
+- **The ledger is add-only by convention.** No code updates or deletes movements, but no trigger or permission enforces it.
+- **History is capped.** The movements endpoint returns the latest 200 entries, with no paging.
+- **Validation messages.** FastAPI's 422 errors are in English; the frontend shows a generic Thai message for them.
+
+---
+
+## Troubleshooting
+
+| Problem | Fix |
+|---|---|
+| `pip install` fails while building `pyodbc` | Use Python 3.12 or 3.13 for the virtual environment |
+| `Data source name not found and no default driver specified` | Install ODBC Driver 18, or set `DB_DRIVER` in `.env` to the exact name of the driver you have |
+| `Login failed for user 'sa'` or connection timeout | Check the container is running (`docker ps`), port 1433 is free, and `DB_PASSWORD` matches `MSSQL_SA_PASSWORD` |
+| SQL Server container stops right after `docker run` | The password is too weak; check `docker logs inventory-sql` and use a stronger one |
+| API fails on startup with `Cannot open database "InventoryDB"` | Run `python database/init_db.py` |
+| The frontend shows "ไม่สามารถโหลดข้อมูลสินค้าได้" | Make sure the API is running on port 8000 (or set `NEXT_PUBLIC_API_URL`), and open the frontend at `http://localhost:3000`, which is an allowed CORS origin in `main.py` |
+| Times from the API look 7 hours off | This is expected: the API returns UTC. The frontend converts to Bangkok time. |
 
 ---
 
