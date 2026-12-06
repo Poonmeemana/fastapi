@@ -22,7 +22,21 @@ type ProductUiState = {
   deleting: Product | null
   askDelete: (product: Product) => void
   closeDelete: () => void
+
+  stockOpen: boolean
+  stockKey: number
+  stockMode: StockMode
+  stockProduct: Product | null
+  openStock: (product: Product, mode: StockMode) => void
+  closeStock: () => void
+
+  historyOpen: boolean
+  historyProduct: Product | null
+  openHistory: (product: Product) => void
+  closeHistory: () => void
 }
+
+export type StockMode = "receive" | "issue"
 
 export const useProductUiStore = create<ProductUiState>()((set) => ({
   search: "",
@@ -41,4 +55,22 @@ export const useProductUiStore = create<ProductUiState>()((set) => ({
   deleting: null,
   askDelete: (product) => set({ deleting: product, deleteOpen: true }),
   closeDelete: () => set({ deleteOpen: false }),
+
+  stockOpen: false,
+  stockKey: 0,
+  stockMode: "receive",
+  stockProduct: null,
+  openStock: (product, mode) =>
+    set((s) => ({
+      stockOpen: true,
+      stockMode: mode,
+      stockProduct: product,
+      stockKey: s.stockKey + 1,
+    })),
+  closeStock: () => set({ stockOpen: false }),
+
+  historyOpen: false,
+  historyProduct: null,
+  openHistory: (product) => set({ historyOpen: true, historyProduct: product }),
+  closeHistory: () => set({ historyOpen: false }),
 }))

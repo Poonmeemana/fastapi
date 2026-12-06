@@ -3,8 +3,8 @@ import { Boxes, Coins, TriangleAlert } from "lucide-react";
 
 import { Card, CardContent } from "@/components/ui/card";
 import type { Product } from "@/lib/api";
-import { LOW_STOCK_THRESHOLD } from "@/lib/config";
 import { formatCurrency, formatInteger } from "@/lib/format";
+import { isLowStock } from "@/lib/stock";
 
 function SummaryCard({
   icon,
@@ -32,9 +32,7 @@ function SummaryCard({
 
 export function SummaryCards({ products }: { products: Product[] }) {
   const totalValue = products.reduce((sum, p) => sum + p.price * p.quantity, 0);
-  const lowStock = products.filter(
-    (p) => p.quantity < LOW_STOCK_THRESHOLD,
-  ).length;
+  const lowStock = products.filter(isLowStock).length;
 
   return (
     <div className="grid gap-4 sm:grid-cols-3">
@@ -50,7 +48,7 @@ export function SummaryCards({ products }: { products: Product[] }) {
       />
       <SummaryCard
         icon={<TriangleAlert className="size-5" />}
-        label={`สินค้าใกล้หมด (< ${LOW_STOCK_THRESHOLD})`}
+        label="ต่ำกว่าจุดสั่งซื้อ"
         value={`${formatInteger(lowStock)} รายการ`}
       />
     </div>

@@ -2,12 +2,11 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { ArrowLeft } from "lucide-react";
 
-import { Badge } from "@/components/ui/badge";
+import { CatalogProductCard } from "@/components/catalog/catalog-product-card";
+import { CategoryFilter } from "@/components/catalog/category-filter";
 import { buttonVariants } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
 import type { Product } from "@/lib/api";
-import { API_URL, APP_NAME, LOW_STOCK_THRESHOLD } from "@/lib/config";
-import { formatCurrency } from "@/lib/format";
+import { API_URL, APP_NAME } from "@/lib/config";
 
 // เรนเดอร์ฝั่ง server ทุกครั้ง เพื่อให้ crawler เห็นข้อมูลสินค้าใน HTML
 export const dynamic = "force-dynamic";
@@ -15,6 +14,7 @@ export const dynamic = "force-dynamic";
 export const metadata: Metadata = {
   title: "แคตตาล็อกสินค้า",
   description: "รายการสินค้าทั้งหมด พร้อมราคาและสถานะสต็อกล่าสุด",
+  // หน้าที่กรองหมวดหมู่ใช้ canonical เดียวกับหน้ารวม
   alternates: { canonical: "/catalog" },
   robots: { index: true, follow: true },
   openGraph: {
@@ -36,27 +36,43 @@ async function getProducts(): Promise<Product[]> {
   }
 }
 
-function stockBadge(quantity: number) {
-  if (quantity <= 0) return <Badge variant="destructive">สินค้าหมด</Badge>;
-  if (quantity < LOW_STOCK_THRESHOLD)
-    return <Badge variant="outline">เหลือน้อย</Badge>;
-  return <Badge variant="secondary">พร้อมจำหน่าย</Badge>;
-}
+export default async function CatalogPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ [key: string]: string | string[] | undefined }>;
+}) {
+  const [products, params] = await Promise.all([getProducts(), searchParams]);
 
-export default async function CatalogPage() {
-  const products = await getProducts();
+  const categories = [
+    ...new Set(
+      products
+        .map((p) => p.category_name)
+        .filter((name): name is string => name !== null),
+    ),
+  ].sort((a, b) => a.localeCompare(b, "th"));
+
+  const requested =
+    typeof params.category === "string" ? params.category : null;
+  // ชื่อหมวดหมู่ที่ไม่มีจริงให้แสดงทั้งหมด
+  const activeCategory =
+    requested && categories.includes(requested) ? requested : null;
+  const visible = activeCategory
+    ? products.filter((p) => p.category_name === activeCategory)
+    : products;
 
   // Structured data (schema.org) สำหรับ search engine
   const jsonLd = {
     "@context": "https://schema.org",
     "@type": "ItemList",
-    itemListElement: products.map((p, index) => ({
+    itemListElement: visible.map((p, index) => ({
       "@type": "ListItem",
       position: index + 1,
       item: {
         "@type": "Product",
         name: p.name,
         description: p.description || undefined,
+        sku: p.sku ?? undefined,
+        category: p.category_name ?? undefined,
         offers: {
           "@type": "Offer",
           price: p.price,
@@ -91,29 +107,20 @@ export default async function CatalogPage() {
         </div>
       </header>
 
-      <main className="mx-auto max-w-6xl px-6 py-8">
-        {products.length === 0 ? (
+      <main className="mx-auto max-w-6xl space-y-6 px-6 py-8">
+        {categories.length > 0 && (
+          <CategoryFilter categories={categories} active={activeCategory} />
+        )}
+
+        {visible.length === 0 ? (
           <p className="py-16 text-center text-muted-foreground">
             ยังไม่มีสินค้าให้แสดง
           </p>
         ) : (
           <ul className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            {products.map((p) => (
+            {visible.map((p) => (
               <li key={p.id}>
-                <Card className="h-full">
-                  <CardContent className="flex h-full flex-col gap-3">
-                    <div className="flex items-start justify-between gap-2">
-                      <h2 className="font-semibold">{p.name}</h2>
-                      {stockBadge(p.quantity)}
-                    </div>
-                    <p className="flex-1 text-sm text-muted-foreground">
-                      {p.description || "ไม่มีรายละเอียด"}
-                    </p>
-                    <p className="text-xl font-semibold tabular-nums">
-                      {formatCurrency(p.price)}
-                    </p>
-                  </CardContent>
-                </Card>
+                <CatalogProductCard product={p} />
               </li>
             ))}
           </ul>

@@ -34,7 +34,8 @@ export function DeleteProductDialog() {
         <AlertDialogHeader>
           <AlertDialogTitle>ยืนยันการลบสินค้า</AlertDialogTitle>
           <AlertDialogDescription>
-            ต้องการลบ “{deleting?.name}” ใช่หรือไม่ การลบไม่สามารถย้อนกลับได้
+            ต้องการลบ “{deleting?.name}” ใช่หรือไม่ สินค้าจะถูกซ่อนจากรายการ
+            แต่ประวัติการเคลื่อนไหวสต็อกยังคงถูกเก็บไว้
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
