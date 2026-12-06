@@ -356,6 +356,49 @@ erDiagram
 
 A product can have no category and no supplier (both foreign keys allow NULL). Every product can have many stock movements.
 
+### Which procedures use which tables
+
+Solid arrows write data; dotted arrows only read.
+
+```mermaid
+flowchart LR
+    subgraph Writes
+        CP[sp_CreateProduct]
+        UP[sp_UpdateProduct]
+        DP[sp_DeactivateProduct]
+        RS[sp_ReceiveStock]
+        IS[sp_IssueStock]
+    end
+    subgraph Tables
+        P[(products)]
+        M[(stock_movements)]
+        C[(categories)]
+        S[(suppliers)]
+    end
+    subgraph Reports
+        R1[sp_GetLowStockReport]
+        R2[sp_GetInventoryValueByCategory]
+        R3[sp_GetTopIssuedByCategory]
+    end
+    CP -- "INSERT" --> P
+    CP -- "INSERT RECEIVE" --> M
+    UP -- "UPDATE" --> P
+    UP -- "INSERT ADJUST" --> M
+    DP -- "is_active = 0" --> P
+    RS -- "quantity +" --> P
+    RS -- "INSERT RECEIVE" --> M
+    IS -- "quantity −" --> P
+    IS -- "INSERT ISSUE" --> M
+    P -.-> R1
+    C -.-> R1
+    S -.-> R1
+    P -.-> R2
+    C -.-> R2
+    M -.-> R3
+    P -.-> R3
+    C -.-> R3
+```
+
 ### Tables
 
 #### `categories`
@@ -441,6 +484,58 @@ Primary keys are clustered indexes; the unique constraints on category and suppl
 | `sp_GetTopIssuedByCategory` | `@Days = 30, @TopN = 3` | CTE totals issues in the period, then `ROW_NUMBER() OVER (PARTITION BY category ORDER BY units DESC)` keeps the top N per category | — |
 
 Categories and suppliers are created with a plain `INSERT ... OUTPUT INSERTED.*` from `repository.py`, as there is no business rule to enforce beyond the unique name.
+
+### Product lifecycle
+
+```mermaid
+stateDiagram-v2
+    [*] --> Active: sp_CreateProduct
+    Active --> Active: receive / issue / edit
+    Active --> Inactive: sp_DeactivateProduct
+    Inactive --> [*]
+    note right of Active
+        Every change writes a row
+        to stock_movements
+    end note
+    note right of Inactive
+        Hidden from product lists, the catalog,
+        the low-stock and value reports.
+        Further changes return error 50001.
+        History is kept, and past issues still
+        count in the top-issued report.
+    end note
+```
+
+### Inside `sp_IssueStock`
+
+```mermaid
+flowchart TD
+    A(["EXEC sp_IssueStock"]) --> B{"@Quantity > 0?"}
+    B -- no --> E3[["THROW 50003 → HTTP 422"]]
+    B -- yes --> C["BEGIN TRANSACTION"]
+    C --> D["SELECT quantity WITH (UPDLOCK, ROWLOCK)"]
+    D --> F{"Product exists and is active?"}
+    F -- no --> E1[["ROLLBACK, THROW 50001 → HTTP 404"]]
+    F -- yes --> G{"quantity ≥ @Quantity?"}
+    G -- no --> E2[["ROLLBACK, THROW 50002 → HTTP 409"]]
+    G -- yes --> H["UPDATE products: quantity − @Quantity"]
+    H --> I["INSERT stock_movements: ISSUE, −@Quantity"]
+    I --> J["COMMIT"]
+    J --> K(["Return new quantity → HTTP 200"])
+```
+
+`sp_ReceiveStock` follows the same steps without the stock check.
+
+### How the top-issued report is built
+
+```mermaid
+flowchart LR
+    A[("stock_movements")] --> B["Filter: movement_type = 'ISSUE' and within @Days"]
+    B --> C["CTE issued: SUM units per product, JOIN products"]
+    C --> D["CTE ranked: ROW_NUMBER() OVER (PARTITION BY category_id ORDER BY units_issued DESC)"]
+    D --> E["Keep rank_in_category ≤ @TopN"]
+    E --> F["LEFT JOIN categories for the name"]
+```
 
 ### Custom error codes
 
