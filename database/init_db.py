@@ -45,16 +45,36 @@ def split_batches(script: str) -> list[str]:
     return [p.strip() for p in parts if p.strip()]
 
 
+def run_scripts(cursor: pyodbc.Cursor) -> None:
+    for filename in SCRIPTS:
+        text = (SCRIPTS_DIR / filename).read_text(encoding="utf-8-sig")
+        batches = split_batches(text)
+        for batch in batches:
+            run_batch(cursor, batch)
+        print(f"OK  {filename} ({len(batches)} batches)")
+
+
 def main() -> None:
     reset = "--reset" in sys.argv
     escaped_pwd = "{" + password.replace("}", "}}") + "}"
+    # Azure SQL Database: the database is created in the Azure portal, and USE is not
+    # supported, so connect to it directly and only run the scripts.
+    hosted = server.lower().endswith(".database.windows.net")
     conn_str = (
-        f"DRIVER={{{driver}}};SERVER={server},{port};DATABASE=master;"
+        f"DRIVER={{{driver}}};SERVER={server},{port};DATABASE={db_name if hosted else 'master'};"
         f"UID={user};PWD={escaped_pwd};TrustServerCertificate=yes;"
     )
     conn = pyodbc.connect(conn_str, autocommit=True)
     cursor = conn.cursor()
     db = quote_name(db_name)
+
+    if hosted:
+        if reset:
+            sys.exit("--reset is not supported on Azure SQL; recreate the database in the portal.")
+        run_scripts(cursor)
+        conn.close()
+        print("Done.")
+        return
 
     if reset:
         print(f"Dropping database {db_name} ...")
@@ -69,13 +89,7 @@ def main() -> None:
     run_batch(cursor, f"USE {db}")
     print(f"Using database {db_name}")
 
-    for filename in SCRIPTS:
-        text = (SCRIPTS_DIR / filename).read_text(encoding="utf-8-sig")
-        batches = split_batches(text)
-        for batch in batches:
-            run_batch(cursor, batch)
-        print(f"OK  {filename} ({len(batches)} batches)")
-
+    run_scripts(cursor)
     conn.close()
     print("Done.")
 

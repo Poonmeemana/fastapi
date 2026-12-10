@@ -1,3 +1,4 @@
+import os
 from contextlib import asynccontextmanager, contextmanager
 from typing import Iterator, NoReturn
 
@@ -43,6 +44,8 @@ app.add_middleware(
         "http://127.0.0.1:3000",
         "http://localhost:5173",
         "http://127.0.0.1:5173",
+        # Deployed frontends, comma-separated, e.g. https://inventory-system.vercel.app
+        *[o.strip() for o in os.getenv("ALLOWED_ORIGINS", "").split(",") if o.strip()],
     ],
     allow_methods=["*"],
     allow_headers=["*"],
