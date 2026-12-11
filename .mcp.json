@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "inventory": {
+      "command": ".venv/Scripts/python.exe",
+      "args": ["-m", "mcp_server"],
+      "env": {
+        "MCP_USER": "${USERNAME}",
+        "MCP_ROLE": "clerk"
+      }
+    }
+  }
+}

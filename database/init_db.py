@@ -14,7 +14,7 @@ from dotenv import load_dotenv
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS_DIR = Path(__file__).resolve().parent
-SCRIPTS = ["schema.sql", "procedures.sql", "seed.sql"]
+SCRIPTS = ["schema.sql", "procedures.sql", "mcp.sql", "seed.sql"]
 
 load_dotenv(ROOT / ".env")
 

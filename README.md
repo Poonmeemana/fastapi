@@ -151,6 +151,10 @@ See [Database design](#database-design) and the full reference in [docs/database
 - **`repository.py`:** runs all SQL and stored procedure calls.
 - **Stored procedures:** hold the business rules. The write procedures control their own transactions, so the database connection runs in AUTOCOMMIT mode and Python never opens a second one.
 
+### AI assistant access (MCP server)
+
+`mcp_server/` lets AI assistants such as Claude read stock and reports, and change stock through a **plan → user confirms → commit** flow, with role-based tools (viewer / clerk / manager) and an audit log of every call. Writes go through the same stored procedures as the web app. See [docs/mcp-server.md](docs/mcp-server.md).
+
 Database errors map to HTTP status codes:
 
 | SQL error | HTTP | Meaning |
@@ -171,14 +175,20 @@ Database errors map to HTTP status codes:
 ├── repository.py           # SQL / stored procedure calls
 ├── database.py             # SQLAlchemy engine (reads .env)
 ├── requirements.txt
+├── requirements-mcp.txt    # + MCP SDK, for mcp_server/
 ├── .env.example
+├── .mcp.json               # registers mcp_server with Claude Code
+├── mcp_server/             # MCP server for AI assistants (see docs/mcp-server.md)
+├── tests/                  # pytest: concurrency + MCP tests
 ├── database/
 │   ├── init_db.py          # creates the DB and runs the scripts below
 │   ├── schema.sql          # tables, constraints, indexes
 │   ├── procedures.sql      # stored procedures
+│   ├── mcp.sql             # MCP plans + audit log tables
 │   └── seed.sql            # sample data
 ├── docs/
 │   ├── database-design.md  # full database reference
+│   ├── mcp-server.md       # MCP server: tools, plan/commit, audit
 │   └── screenshots/
 └── web/                    # Next.js frontend
     ├── app/                # routes: / , /reports , /catalog
@@ -400,7 +410,7 @@ erDiagram
 ## Known limitations
 
 - **No authentication.** Anyone who can reach the app can change data, and the stock ledger records what changed and when, but not who.
-- **No automated tests.** Changes were checked by type checking, linting, production builds and manual testing against the API.
+- **Limited automated tests.** `pytest` covers stock concurrency and the MCP server; the API routes and the frontend were checked by type checking, linting, production builds and manual testing.
 - **Development-only database settings.** The app connects as `sa` with `TrustServerCertificate=yes`. A real deployment should use a dedicated login with only the permissions it needs, and a trusted TLS certificate.
 - **SKUs of deleted products can't be reused.** Soft-deleted products keep their SKU, and the unique index still includes them.
 - **The ledger is add-only by convention.** No code updates or deletes movements, but no trigger or permission enforces it.
