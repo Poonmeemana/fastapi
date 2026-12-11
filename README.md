@@ -178,7 +178,8 @@ Database errors map to HTTP status codes:
 ├── requirements-mcp.txt    # + MCP SDK, for mcp_server/
 ├── .env.example
 ├── .mcp.json               # registers mcp_server with Claude Code
-├── Dockerfile              # API image with ODBC Driver 18 (for Render)
+├── Dockerfile              # API image with ODBC Driver 18 (for Compose and Render)
+├── docker-compose.yml      # local stack: SQL Server + database setup + API
 ├── render.yaml             # Render web service definition
 ├── mcp_server/             # MCP server for AI assistants (see docs/mcp-server.md)
 ├── tests/                  # pytest: concurrency + MCP tests
@@ -214,7 +215,7 @@ Database errors map to HTTP status codes:
 
 - **Python 3.12 or 3.13.** Avoid 3.14 for now: `pyodbc` may not have a prebuilt package for it yet, and `pip install` then fails trying to compile it.
 - **Node.js 20.9+** (required by Next.js 16)
-- **Docker** to run SQL Server (or an existing SQL Server with a SQL login)
+- **Docker** to run SQL Server (or an existing SQL Server with a SQL login). With Docker Compose you only need Docker and Node.js.
 - [**ODBC Driver 18 for SQL Server**](https://learn.microsoft.com/sql/connect/odbc/download-odbc-driver-for-sql-server)
 
 ### 0. Get the code
@@ -223,6 +224,35 @@ Database errors map to HTTP status codes:
 git clone https://github.com/Poonmeemana/inventory-system.git
 cd inventory-system
 ```
+
+### Quick start: Docker Compose
+
+Runs SQL Server, creates the database, and starts the API with one command. You only need Docker.
+
+1. Copy `.env.example` to `.env` and set `DB_PASSWORD` (at least 8 characters, using three of: uppercase, lowercase, digits, symbols). Compose uses it as the SQL Server password.
+2. Start everything:
+
+   ```bash
+   docker compose up -d
+   ```
+
+   | Service | What it does |
+   |---|---|
+   | `db` | SQL Server 2022. Data is kept in the `inventory-sql-data` volume. A healthcheck runs `SELECT 1` until it is ready. |
+   | `init` | Waits for `db` to be healthy, runs `database/init_db.py` (tables, procedures, sample data), then exits. Safe to re-run. |
+   | `api` | Starts only after `init` succeeds. FastAPI on http://localhost:8000 (Swagger UI at `/docs`). |
+
+   Inside Compose the services reach the database at `db:1433`; from your machine it is `localhost:14333`.
+
+3. Run the frontend (step 5 below), then open http://localhost:3000.
+
+```bash
+docker compose ps        # status of each service
+docker compose logs api  # API log
+docker compose down      # stop and remove the containers (the data volume is kept)
+```
+
+To run the API outside Docker instead (for `--reload` while coding), follow the manual steps below.
 
 ### 1. Start SQL Server in Docker
 
