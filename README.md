@@ -68,8 +68,8 @@ See [Database design](#database-design) and the full reference in [docs/database
 | Skill | How it's used in this project |
 |---|---|
 | **Docker / Docker Compose** | `Dockerfile` builds the API image with ODBC Driver 18; `docker-compose.yml` runs SQL Server, the database setup and the API together, with a named volume, a healthcheck and start order |
-| **Automated testing (pytest)** | A concurrency test (50 simultaneous issues on 10 units, never oversold) and 23 tests for the MCP server. See [Tests](#tests) |
-| **Workflow automation (n8n)** | A scheduled workflow calls the low-stock report and posts one alert to Discord. See [Low-stock alerts](#low-stock-alerts-n8n) |
+| **Automated testing (pytest)** | A concurrency test (50 simultaneous issues on 10 units, never oversold) 23 tests for the MCP server and 8 for the instant alert. See [Tests](#tests) |
+| **Workflow automation (n8n)** | An instant alert (the API calls an n8n webhook when stock drops below the reorder level) and a daily 9:00 summary, both posted to Discord. See [Low-stock alerts](#low-stock-alerts-n8n) |
 | **AI integration (MCP)** | An MCP server lets AI assistants read stock and propose changes that a person confirms, with roles and an audit log |
 
 ---
@@ -144,7 +144,7 @@ See [Database design](#database-design) and the full reference in [docs/database
 | HTTP / feedback | axios, sonner |
 | AI assistant access | MCP Python SDK (`mcp`) |
 | Containers | Docker, Docker Compose |
-| Automation | n8n (scheduled low-stock alert to Discord) |
+| Automation | n8n (instant and daily low-stock alerts to Discord) |
 | Tests | pytest |
 
 ---
@@ -187,7 +187,26 @@ To use it with Claude Code: start the database, open Claude Code in this folder,
 
 ### Low-stock alerts (n8n)
 
-An [n8n](https://n8n.io) workflow checks the low-stock report every morning and posts one message to a Discord channel. Nothing is sent when no product is low.
+Two [n8n](https://n8n.io) workflows post low-stock alerts to a Discord channel:
+
+| Workflow | Starts when | Sends |
+|---|---|---|
+| **Instant low-stock alert** | the API calls it, the moment an issue takes a product below its reorder level | one message for that product, within seconds |
+| **Low-stock alert** (daily) | every day at 9:00 | one message listing every low product; nothing when none is low |
+
+#### Instant alert (event-driven)
+
+```
+POST /products/{id}/issue ─▶ stock crosses below reorder level? ─▶ POST http://n8n:5678/webhook/stock-low ─▶ Send to Discord
+        (FastAPI)                   (alerts.py)                         (n8n Webhook node)
+```
+
+- After an issue succeeds, the API checks whether the product went from **not low to low** (`before >= reorder_level > after`). Only that crossing sends an alert, so issuing more of an already-low product doesn't repeat it.
+- The call runs as a FastAPI **background task**, after the response is sent: the alert never slows down the issue, and a failed call is only logged.
+- The API posts `{"event": "stock.low", "id", "sku", "name", "quantity", "reorder_level", "shortage"}` to `STOCK_ALERT_WEBHOOK_URL` (set for the `api` service in `docker-compose.yml`). Without that variable, no alert is sent.
+- Only issues through the REST API trigger it; stock changes made through the MCP server or by editing the quantity don't (the daily alert still covers them).
+
+#### Daily alert (scheduled)
 
 ```
 Every day at 9:00 ─┐
@@ -203,9 +222,9 @@ To set it up:
 
 1. `docker compose up -d`, open http://localhost:5678 and create the local owner account.
 2. Create a Discord webhook: channel settings → Integrations → Webhooks → New Webhook → Copy Webhook URL.
-3. In n8n, import [`n8n/low-stock-alert.json`](n8n/low-stock-alert.json) (Workflows → Import from file).
-4. Open **Send to Discord** and replace the placeholder URL with your webhook URL. Treat it like a password: don't commit it.
-5. Click **Execute workflow** to test, then **Publish** so the 9:00 schedule runs.
+3. In n8n, import [`n8n/instant-low-stock-alert.json`](n8n/instant-low-stock-alert.json) and [`n8n/low-stock-alert.json`](n8n/low-stock-alert.json) (Workflows → Import from file).
+4. In each, open **Send to Discord** and replace the placeholder URL with your webhook URL. Treat it like a password: don't commit it.
+5. **Publish** both. The instant alert's webhook (`/webhook/stock-low`) only answers once it is published. Test the daily one with **Execute workflow**, and the instant one by issuing stock until a product drops below its reorder level.
 
 The schedule uses Bangkok time (`GENERIC_TIMEZONE` in `docker-compose.yml`). It runs only while the Compose stack is up; a real deployment would run n8n on an always-on server.
 
@@ -219,6 +238,7 @@ The schedule uses Bangkok time (`GENERIC_TIMEZONE` in `docker-compose.yml`). It 
 ├── models.py               # Pydantic request/response models
 ├── repository.py           # SQL / stored procedure calls
 ├── database.py             # SQLAlchemy engine (reads .env)
+├── alerts.py               # instant low-stock alert to a webhook (n8n)
 ├── requirements.txt
 ├── requirements-mcp.txt    # + MCP SDK, for mcp_server/
 ├── requirements-dev.txt    # + pytest
@@ -228,10 +248,11 @@ The schedule uses Bangkok time (`GENERIC_TIMEZONE` in `docker-compose.yml`). It 
 ├── Dockerfile              # API image with ODBC Driver 18 (for Compose and Render)
 ├── docker-compose.yml      # local stack: SQL Server + database setup + API + n8n
 ├── n8n/
-│   └── low-stock-alert.json  # n8n workflow: daily low-stock alert to Discord
+│   ├── instant-low-stock-alert.json  # n8n workflow: webhook from the API → Discord
+│   └── low-stock-alert.json          # n8n workflow: daily low-stock alert to Discord
 ├── render.yaml             # Render web service definition
 ├── mcp_server/             # MCP server for AI assistants (see docs/mcp-server.md)
-├── tests/                  # pytest: concurrency + MCP tests
+├── tests/                  # pytest: concurrency, MCP and alert tests
 ├── database/
 │   ├── init_db.py          # creates the DB and runs the scripts below
 │   ├── schema.sql          # tables, constraints, indexes
@@ -290,7 +311,7 @@ Runs SQL Server, creates the database, and starts the API with one command. You 
    | `db` | SQL Server 2022. Data is kept in the `inventory-sql-data` volume. A healthcheck runs `SELECT 1` until it is ready. |
    | `init` | Waits for `db` to be healthy, runs `database/init_db.py` (tables, procedures, sample data), then exits. Safe to re-run. |
    | `api` | Starts only after `init` succeeds. FastAPI on http://localhost:8000 (Swagger UI at `/docs`). |
-   | `n8n` | Workflow automation on http://localhost:5678, for the [low-stock alert](#low-stock-alerts-n8n). Workflows are kept in the `n8n-data` volume. |
+   | `n8n` | Workflow automation on http://localhost:5678, for the [low-stock alerts](#low-stock-alerts-n8n). Workflows are kept in the `n8n-data` volume. The `api` service reaches it at `http://n8n:5678`. |
 
    Inside Compose the services reach the database at `db:1433`; from your machine it is `localhost:14333`. To connect from your machine (tests, the MCP server, or `uvicorn` outside Docker), set `DB_PORT=14333` in `.env`. Compose ignores `DB_PORT` and `DB_SERVER` from `.env` for its own services.
 
@@ -398,6 +419,7 @@ pytest -v
 | `tests/test_mcp_service.py` | 11 | no | Plan/commit rules: planning changes nothing, a plan works once and only for its owner, expiry, stale stock, validation |
 | `tests/test_mcp_server.py` | 9 | no | Through a real MCP client: tools per role, refused calls, audit rows and outcomes |
 | `tests/test_mcp_db.py` | 3 | yes | Real stored procedures and ledger, the same plan committed from 5 threads at once, audit insert |
+| `tests/test_alerts.py` | 8 | no | When an alert is due (only when stock crosses below the reorder level), the JSON sent to a local fake webhook, nothing sent without a URL, no error when the webhook is down |
 
 Tests that need SQL Server are **skipped**, not failed, when the database isn't reachable. With Docker Compose, run `docker compose up -d db` and set `DB_PORT=14333` in `.env` first. The tests that don't need a database use an in-memory fake store.
 

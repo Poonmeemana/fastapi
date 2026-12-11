@@ -2,13 +2,14 @@ import os
 from contextlib import asynccontextmanager, contextmanager
 from typing import Iterator, NoReturn
 
-from fastapi import FastAPI, HTTPException, Query, Response, status
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
 import repository as repo
+from alerts import crossed_reorder_level, send_low_stock_alert
 from database import engine
 from models import (
     Category,
@@ -136,10 +137,15 @@ def receive_stock(product_id: int, payload: StockChange):
 
 
 @app.post("/products/{product_id}/issue", response_model=StockResult)
-def issue_stock(product_id: int, payload: StockChange):
+def issue_stock(product_id: int, payload: StockChange, background: BackgroundTasks):
     with db() as conn:
         quantity = repo.issue_stock(conn, product_id, payload.quantity, payload.reason)
-        return {"quantity": quantity}
+        product = repo.get_product(conn, product_id)
+    before = quantity + payload.quantity
+    if product and crossed_reorder_level(before, quantity, product["reorder_level"]):
+        # Runs after the response is sent, so the alert never slows down or breaks the issue.
+        background.add_task(send_low_stock_alert, {**product, "quantity": quantity})
+    return {"quantity": quantity}
 
 
 @app.get("/products/{product_id}/movements", response_model=list[StockMovement])
