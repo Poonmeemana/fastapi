@@ -1,0 +1,132 @@
+{
+  "name": "Low-stock alert",
+  "nodes": [
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "name": "Run by hand"
+    },
+    {
+      "parameters": {
+        "url": "http://api:8000/reports/low-stock",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        224,
+        0
+      ],
+      "name": "Get low-stock products"
+    },
+    {
+      "parameters": {
+        "jsCode": "// All low-stock products from the HTTP Request node\nconst products = $input.all();\n\n// One line per product\nconst lines = products.map(p =>\n  `• ${p.json.name} (${p.json.sku}): ${p.json.quantity} left, reorder at ${p.json.reorder_level}, need ${p.json.shortage} more`\n);\n\n// Return ONE item with the whole message\nreturn [{\n  json: {\n    count: products.length,\n    message: `Low stock: ${products.length} product(s)\\n` + lines.join('\\n'),\n  },\n}];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        448,
+        0
+      ],
+      "name": "Build one message"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://discord.com/api/webhooks/YOUR_WEBHOOK_ID/YOUR_WEBHOOK_TOKEN",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "content",
+              "value": "={{ $json.message }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        672,
+        0
+      ],
+      "name": "Send to Discord"
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "triggerAtHour": 9
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.4,
+      "position": [
+        -112,
+        208
+      ],
+      "name": "Every day at 9:00"
+    }
+  ],
+  "connections": {
+    "Run by hand": {
+      "main": [
+        [
+          {
+            "node": "Get low-stock products",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get low-stock products": {
+      "main": [
+        [
+          {
+            "node": "Build one message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build one message": {
+      "main": [
+        [
+          {
+            "node": "Send to Discord",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Every day at 9:00": {
+      "main": [
+        [
+          {
+            "node": "Get low-stock products",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "active": false
+}

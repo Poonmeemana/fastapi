@@ -69,6 +69,7 @@ See [Database design](#database-design) and the full reference in [docs/database
 |---|---|
 | **Docker / Docker Compose** | `Dockerfile` builds the API image with ODBC Driver 18; `docker-compose.yml` runs SQL Server, the database setup and the API together, with a named volume, a healthcheck and start order |
 | **Automated testing (pytest)** | A concurrency test (50 simultaneous issues on 10 units, never oversold) and 23 tests for the MCP server. See [Tests](#tests) |
+| **Workflow automation (n8n)** | A scheduled workflow calls the low-stock report and posts one alert to Discord. See [Low-stock alerts](#low-stock-alerts-n8n) |
 | **AI integration (MCP)** | An MCP server lets AI assistants read stock and propose changes that a person confirms, with roles and an audit log |
 
 ---
@@ -143,6 +144,7 @@ See [Database design](#database-design) and the full reference in [docs/database
 | HTTP / feedback | axios, sonner |
 | AI assistant access | MCP Python SDK (`mcp`) |
 | Containers | Docker, Docker Compose |
+| Automation | n8n (scheduled low-stock alert to Discord) |
 | Tests | pytest |
 
 ---
@@ -183,6 +185,30 @@ Database errors map to HTTP status codes:
 
 To use it with Claude Code: start the database, open Claude Code in this folder, and approve the `inventory` server from `.mcp.json`. `/mcp` should show it as connected. The role is set by `MCP_ROLE` in `.mcp.json` (`clerk` by default). See [docs/mcp-server.md](docs/mcp-server.md) for the tools, roles and audit log.
 
+### Low-stock alerts (n8n)
+
+An [n8n](https://n8n.io) workflow checks the low-stock report every morning and posts one message to a Discord channel. Nothing is sent when no product is low.
+
+```
+Every day at 9:00 ─┐
+                   ├─▶ GET http://api:8000/reports/low-stock ─▶ Build one message ─▶ POST to Discord webhook
+Run by hand ───────┘
+```
+
+- **Get low-stock products:** calls the API by its Compose service name, `api`. n8n turns the returned list into one item per product.
+- **Build one message:** a Code node (run once for all items) joins the products into one text, so Discord gets one message instead of one per product. With no low products there are no items, so the next nodes don't run.
+- **Send to Discord:** posts `{"content": "<message>"}` to a Discord webhook.
+
+To set it up:
+
+1. `docker compose up -d`, open http://localhost:5678 and create the local owner account.
+2. Create a Discord webhook: channel settings → Integrations → Webhooks → New Webhook → Copy Webhook URL.
+3. In n8n, import [`n8n/low-stock-alert.json`](n8n/low-stock-alert.json) (Workflows → Import from file).
+4. Open **Send to Discord** and replace the placeholder URL with your webhook URL. Treat it like a password: don't commit it.
+5. Click **Execute workflow** to test, then **Publish** so the 9:00 schedule runs.
+
+The schedule uses Bangkok time (`GENERIC_TIMEZONE` in `docker-compose.yml`). It runs only while the Compose stack is up; a real deployment would run n8n on an always-on server.
+
 ---
 
 ## Project structure
@@ -200,7 +226,9 @@ To use it with Claude Code: start the database, open Claude Code in this folder,
 ├── .env.example
 ├── .mcp.json               # registers mcp_server with Claude Code
 ├── Dockerfile              # API image with ODBC Driver 18 (for Compose and Render)
-├── docker-compose.yml      # local stack: SQL Server + database setup + API
+├── docker-compose.yml      # local stack: SQL Server + database setup + API + n8n
+├── n8n/
+│   └── low-stock-alert.json  # n8n workflow: daily low-stock alert to Discord
 ├── render.yaml             # Render web service definition
 ├── mcp_server/             # MCP server for AI assistants (see docs/mcp-server.md)
 ├── tests/                  # pytest: concurrency + MCP tests
@@ -262,6 +290,7 @@ Runs SQL Server, creates the database, and starts the API with one command. You 
    | `db` | SQL Server 2022. Data is kept in the `inventory-sql-data` volume. A healthcheck runs `SELECT 1` until it is ready. |
    | `init` | Waits for `db` to be healthy, runs `database/init_db.py` (tables, procedures, sample data), then exits. Safe to re-run. |
    | `api` | Starts only after `init` succeeds. FastAPI on http://localhost:8000 (Swagger UI at `/docs`). |
+   | `n8n` | Workflow automation on http://localhost:5678, for the [low-stock alert](#low-stock-alerts-n8n). Workflows are kept in the `n8n-data` volume. |
 
    Inside Compose the services reach the database at `db:1433`; from your machine it is `localhost:14333`. To connect from your machine (tests, the MCP server, or `uvicorn` outside Docker), set `DB_PORT=14333` in `.env`. Compose ignores `DB_PORT` and `DB_SERVER` from `.env` for its own services.
 
