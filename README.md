@@ -178,6 +178,8 @@ Database errors map to HTTP status codes:
 ├── requirements-mcp.txt    # + MCP SDK, for mcp_server/
 ├── .env.example
 ├── .mcp.json               # registers mcp_server with Claude Code
+├── Dockerfile              # API image with ODBC Driver 18 (for Render)
+├── render.yaml             # Render web service definition
 ├── mcp_server/             # MCP server for AI assistants (see docs/mcp-server.md)
 ├── tests/                  # pytest: concurrency + MCP tests
 ├── database/
@@ -214,6 +216,13 @@ Database errors map to HTTP status codes:
 - **Node.js 20.9+** (required by Next.js 16)
 - **Docker** to run SQL Server (or an existing SQL Server with a SQL login)
 - [**ODBC Driver 18 for SQL Server**](https://learn.microsoft.com/sql/connect/odbc/download-odbc-driver-for-sql-server)
+
+### 0. Get the code
+
+```bash
+git clone https://github.com/Poonmeemana/inventory-system.git
+cd inventory-system
+```
 
 ### 1. Start SQL Server in Docker
 
@@ -293,6 +302,24 @@ Optional `web/.env.local`:
 NEXT_PUBLIC_API_URL=http://localhost:8000    # default
 NEXT_PUBLIC_SITE_URL=http://localhost:3000   # used for canonical / Open Graph URLs
 ```
+
+---
+
+## Deployment
+
+The API is set up to run on **Render** (Docker, free plan) with **Azure SQL Database**.
+
+1. **Create the database** in the Azure portal, then run `init_db.py` against it from your machine with the Azure values in `.env` (`DB_SERVER=<name>.database.windows.net`). When the server name ends in `.database.windows.net`, the script connects to that database directly and only runs the scripts; `--reset` isn't supported there.
+2. **Create the API service** on Render from `render.yaml`. It builds the `Dockerfile`, which installs ODBC Driver 18. Set these environment variables in Render:
+
+| Variable | Value |
+|---|---|
+| `DB_SERVER`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` | Your Azure SQL details |
+| `ALLOWED_ORIGINS` | The deployed frontend URL(s), comma-separated, for CORS |
+
+3. **Deploy the frontend** (`web/`) and set `NEXT_PUBLIC_API_URL` to the Render API URL and `NEXT_PUBLIC_SITE_URL` to the frontend's own URL.
+
+On the free plan the API sleeps when idle, so the first request after a while is slow.
 
 ---
 
