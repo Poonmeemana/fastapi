@@ -63,6 +63,14 @@ A full-stack inventory management app: track products, receive and issue stock w
 
 See [Database design](#database-design) and the full reference in [docs/database-design.md](docs/database-design.md).
 
+### DevOps, testing and AI
+
+| Skill | How it's used in this project |
+|---|---|
+| **Docker / Docker Compose** | `Dockerfile` builds the API image with ODBC Driver 18; `docker-compose.yml` runs SQL Server, the database setup and the API together, with a named volume, a healthcheck and start order |
+| **Automated testing (pytest)** | A concurrency test (50 simultaneous issues on 10 units, never oversold) and 23 tests for the MCP server. See [Tests](#tests) |
+| **AI integration (MCP)** | An MCP server lets AI assistants read stock and propose changes that a person confirms, with roles and an audit log |
+
 ---
 
 ## Screenshots
@@ -133,6 +141,9 @@ See [Database design](#database-design) and the full reference in [docs/database
 | Forms | react-hook-form + Zod |
 | UI state | Zustand |
 | HTTP / feedback | axios, sonner |
+| AI assistant access | MCP Python SDK (`mcp`) |
+| Containers | Docker, Docker Compose |
+| Tests | pytest |
 
 ---
 
@@ -144,16 +155,18 @@ See [Database design](#database-design) and the full reference in [docs/database
 │  :3000             │                            │  :8000           │             │  tables + stored     │
 │                    │   server-side fetch        │  main.py         │             │  procedures          │
 │  /catalog (SSR) ───┼──────────────────────────▶ │  repository.py   │             │                      │
+└────────────────────┘                            └──────────────────┘             │  + mcp_plans,        │
+                                                                                   │    mcp_audit_log     │
+┌────────────────────┐   MCP (stdio)              ┌──────────────────┐   pyodbc    │                      │
+│  AI assistant      │ ─────────────────────────▶ │  MCP server      │ ──────────▶ │                      │
+│  (Claude Code)     │                            │  mcp_server/     │             │                      │
 └────────────────────┘                            └──────────────────┘             └──────────────────────┘
 ```
 
 - **`main.py`:** defines the routes and translates database errors into HTTP responses.
 - **`repository.py`:** runs all SQL and stored procedure calls.
 - **Stored procedures:** hold the business rules. The write procedures control their own transactions, so the database connection runs in AUTOCOMMIT mode and Python never opens a second one.
-
-### AI assistant access (MCP server)
-
-`mcp_server/` lets AI assistants such as Claude read stock and reports, and change stock through a **plan → user confirms → commit** flow, with role-based tools (viewer / clerk / manager) and an audit log of every call. Writes go through the same stored procedures as the web app. See [docs/mcp-server.md](docs/mcp-server.md).
+- **MCP server:** a second way in, for AI assistants. It calls the same stored procedures, so the same stock rules apply.
 
 Database errors map to HTTP status codes:
 
@@ -163,6 +176,12 @@ Database errors map to HTTP status codes:
 | 50002 | 409 | Not enough stock |
 | 50003 | 422 | Quantity must be greater than 0 |
 | Constraint violation | 409 | Duplicate SKU, duplicate category / supplier name, or a category / supplier that doesn't exist |
+
+### AI assistant access (MCP server)
+
+`mcp_server/` lets AI assistants such as Claude read stock and reports, and change stock through a **plan → user confirms → commit** flow, with role-based tools (viewer / clerk / manager) and an audit log of every call. Writes go through the same stored procedures as the web app.
+
+To use it with Claude Code: start the database, open Claude Code in this folder, and approve the `inventory` server from `.mcp.json`. `/mcp` should show it as connected. The role is set by `MCP_ROLE` in `.mcp.json` (`clerk` by default). See [docs/mcp-server.md](docs/mcp-server.md) for the tools, roles and audit log.
 
 ---
 
@@ -176,6 +195,8 @@ Database errors map to HTTP status codes:
 ├── database.py             # SQLAlchemy engine (reads .env)
 ├── requirements.txt
 ├── requirements-mcp.txt    # + MCP SDK, for mcp_server/
+├── requirements-dev.txt    # + pytest
+├── pytest.ini              # test settings
 ├── .env.example
 ├── .mcp.json               # registers mcp_server with Claude Code
 ├── Dockerfile              # API image with ODBC Driver 18 (for Compose and Render)
@@ -242,7 +263,7 @@ Runs SQL Server, creates the database, and starts the API with one command. You 
    | `init` | Waits for `db` to be healthy, runs `database/init_db.py` (tables, procedures, sample data), then exits. Safe to re-run. |
    | `api` | Starts only after `init` succeeds. FastAPI on http://localhost:8000 (Swagger UI at `/docs`). |
 
-   Inside Compose the services reach the database at `db:1433`; from your machine it is `localhost:14333`.
+   Inside Compose the services reach the database at `db:1433`; from your machine it is `localhost:14333`. To connect from your machine (tests, the MCP server, or `uvicorn` outside Docker), set `DB_PORT=14333` in `.env`. Compose ignores `DB_PORT` and `DB_SERVER` from `.env` for its own services.
 
 3. Run the frontend (step 5 below), then open http://localhost:3000.
 
@@ -332,6 +353,24 @@ Optional `web/.env.local`:
 NEXT_PUBLIC_API_URL=http://localhost:8000    # default
 NEXT_PUBLIC_SITE_URL=http://localhost:3000   # used for canonical / Open Graph URLs
 ```
+
+---
+
+## Tests
+
+```bash
+pip install -r requirements-mcp.txt -r requirements-dev.txt
+pytest -v
+```
+
+| File | Tests | Needs SQL Server | Covers |
+|---|---:|:-:|---|
+| `tests/test_concurrency.py` | 1 | yes | 50 threads issue 1 unit each at the same moment on a product with 10 in stock: exactly 10 succeed, 40 get "not enough stock", stock ends at 0 and the ledger has 10 entries |
+| `tests/test_mcp_service.py` | 11 | no | Plan/commit rules: planning changes nothing, a plan works once and only for its owner, expiry, stale stock, validation |
+| `tests/test_mcp_server.py` | 9 | no | Through a real MCP client: tools per role, refused calls, audit rows and outcomes |
+| `tests/test_mcp_db.py` | 3 | yes | Real stored procedures and ledger, the same plan committed from 5 threads at once, audit insert |
+
+Tests that need SQL Server are **skipped**, not failed, when the database isn't reachable. With Docker Compose, run `docker compose up -d db` and set `DB_PORT=14333` in `.env` first. The tests that don't need a database use an in-memory fake store.
 
 ---
 
@@ -483,6 +522,9 @@ erDiagram
 | `pip install` fails while building `pyodbc` | Use Python 3.12 or 3.13 for the virtual environment |
 | `Data source name not found and no default driver specified` | Install ODBC Driver 18, or set `DB_DRIVER` in `.env` to the exact name of the driver you have |
 | `Login failed for user 'sa'` or connection timeout | Check the container is running (`docker ps`), port 1433 is free, and `DB_PASSWORD` matches `MSSQL_SA_PASSWORD` |
+| `docker compose up` says port 14333 or 8000 is already allocated | Another container or program uses that port. Find it with `docker ps` and stop it (for example an older SQL Server container), or stop `uvicorn` running outside Docker |
+| `init` exits with a code other than 0 | Read its output with `docker compose logs init`; usually the password in `.env` is too weak or wrong |
+| Tests are skipped | SQL Server isn't reachable from your machine. Start it and check `DB_PORT` in `.env` (`14333` with Docker Compose) |
 | SQL Server container stops right after `docker run` | The password is too weak; check `docker logs inventory-sql` and use a stronger one |
 | API fails on startup with `Cannot open database "InventoryDB"` | Run `python database/init_db.py` |
 | The frontend shows "ไม่สามารถโหลดข้อมูลสินค้าได้" | Make sure the API is running on port 8000 (or set `NEXT_PUBLIC_API_URL`), and open the frontend at `http://localhost:3000`, which is an allowed CORS origin in `main.py` |
