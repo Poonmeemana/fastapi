@@ -24,6 +24,7 @@ db_name = os.getenv("DB_NAME", "InventoryDB")
 user = os.getenv("DB_USER", "sa")
 password = os.getenv("DB_PASSWORD", "")
 driver = os.getenv("DB_DRIVER", "ODBC Driver 18 for SQL Server")
+trust_certificate = os.getenv("DB_TRUST_SERVER_CERTIFICATE", "yes")  # "no" for Azure SQL
 
 if not password:
     sys.exit("DB_PASSWORD is not set. Check your .env file.")
@@ -62,7 +63,7 @@ def main() -> None:
     hosted = server.lower().endswith(".database.windows.net")
     conn_str = (
         f"DRIVER={{{driver}}};SERVER={server},{port};DATABASE={db_name if hosted else 'master'};"
-        f"UID={user};PWD={escaped_pwd};TrustServerCertificate=yes;"
+        f"UID={user};PWD={escaped_pwd};TrustServerCertificate={trust_certificate};"
     )
     conn = pyodbc.connect(conn_str, autocommit=True)
     cursor = conn.cursor()

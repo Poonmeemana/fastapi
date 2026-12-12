@@ -3,6 +3,7 @@ services:
     name: inventory-system-api
     runtime: docker
     plan: free
+    region: singapore
     healthCheckPath: /
     envVars:
       - key: DB_SERVER
@@ -17,5 +18,7 @@ services:
         sync: false
       - key: DB_DRIVER
         value: ODBC Driver 18 for SQL Server
+      - key: DB_TRUST_SERVER_CERTIFICATE
+        value: "no"
       - key: ALLOWED_ORIGINS
         sync: false

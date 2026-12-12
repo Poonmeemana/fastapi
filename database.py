@@ -23,7 +23,8 @@ url = URL.create(
     database=os.getenv("DB_NAME", "InventoryDB"),
     query={
         "driver": os.getenv("DB_DRIVER", "ODBC Driver 18 for SQL Server"),
-        "TrustServerCertificate": "yes",  # ใช้ตอนพัฒนา (SQL Server ใช้ใบรับรองที่เซ็นเอง)
+        # yes = ใช้ตอนพัฒนา (SQL Server ใช้ใบรับรองที่เซ็นเอง), no = ตรวจใบรับรองจริง (Azure SQL)
+        "TrustServerCertificate": os.getenv("DB_TRUST_SERVER_CERTIFICATE", "yes"),
     },
 )
 

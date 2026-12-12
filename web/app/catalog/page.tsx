@@ -3,6 +3,7 @@ import Link from "next/link";
 import { ArrowLeft } from "lucide-react";
 
 import { CatalogProductCard } from "@/components/catalog/catalog-product-card";
+import { CatalogWaking } from "@/components/catalog/catalog-waking";
 import { CategoryFilter } from "@/components/catalog/category-filter";
 import { buttonVariants } from "@/components/ui/button";
 import type { Product } from "@/lib/api";
@@ -26,13 +27,17 @@ export const metadata: Metadata = {
   },
 };
 
-async function getProducts(): Promise<Product[]> {
+// null = API ยังไม่พร้อม (ต่างจาก [] ที่แปลว่าไม่มีสินค้า)
+async function getProducts(): Promise<Product[] | null> {
   try {
-    const res = await fetch(`${API_URL}/products`, { cache: "no-store" });
-    if (!res.ok) return [];
+    const res = await fetch(`${API_URL}/products`, {
+      cache: "no-store",
+      signal: AbortSignal.timeout(5_000), // ไม่ให้หน้าว่างนานระหว่างรอ API ตื่น
+    });
+    if (!res.ok) return null;
     return (await res.json()) as Product[];
   } catch {
-    return [];
+    return null;
   }
 }
 
@@ -41,7 +46,8 @@ export default async function CatalogPage({
 }: {
   searchParams: Promise<{ [key: string]: string | string[] | undefined }>;
 }) {
-  const [products, params] = await Promise.all([getProducts(), searchParams]);
+  const [loaded, params] = await Promise.all([getProducts(), searchParams]);
+  const products = loaded ?? [];
 
   const categories = [
     ...new Set(
@@ -112,7 +118,9 @@ export default async function CatalogPage({
           <CategoryFilter categories={categories} active={activeCategory} />
         )}
 
-        {visible.length === 0 ? (
+        {loaded === null ? (
+          <CatalogWaking />
+        ) : visible.length === 0 ? (
           <p className="py-16 text-center text-muted-foreground">
             ยังไม่มีสินค้าให้แสดง
           </p>

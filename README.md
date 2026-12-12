@@ -68,7 +68,7 @@ See [Database design](#database-design) and the full reference in [docs/database
 | Skill | How it's used in this project |
 |---|---|
 | **Docker / Docker Compose** | `Dockerfile` builds the API image with ODBC Driver 18; `docker-compose.yml` runs SQL Server, the database setup and the API together, with a named volume, a healthcheck and start order |
-| **Automated testing (pytest)** | A concurrency test (50 simultaneous issues on 10 units, never oversold) 23 tests for the MCP server and 8 for the instant alert. See [Tests](#tests) |
+| **Automated testing (pytest)** | A concurrency test (50 simultaneous issues on 10 units, never oversold), 23 tests for the MCP server, 8 for the instant alert and 8 for waiting on a sleeping database. See [Tests](#tests) |
 | **Workflow automation (n8n)** | An instant alert (the API calls an n8n webhook when stock drops below the reorder level) and a daily 9:00 summary, both posted to Discord. See [Low-stock alerts](#low-stock-alerts-n8n) |
 | **AI integration (MCP)** | An MCP server lets AI assistants read stock and propose changes that a person confirms, with roles and an audit log |
 
@@ -238,6 +238,7 @@ The schedule uses Bangkok time (`GENERIC_TIMEZONE` in `docker-compose.yml`). It 
 ├── models.py               # Pydantic request/response models
 ├── repository.py           # SQL / stored procedure calls
 ├── database.py             # SQLAlchemy engine (reads .env)
+├── db_wait.py              # waits for a sleeping database when connecting
 ├── alerts.py               # instant low-stock alert to a webhook (n8n)
 ├── requirements.txt
 ├── requirements-mcp.txt    # + MCP SDK, for mcp_server/
@@ -252,7 +253,7 @@ The schedule uses Bangkok time (`GENERIC_TIMEZONE` in `docker-compose.yml`). It 
 │   └── low-stock-alert.json          # n8n workflow: daily low-stock alert to Discord
 ├── render.yaml             # Render web service definition
 ├── mcp_server/             # MCP server for AI assistants (see docs/mcp-server.md)
-├── tests/                  # pytest: concurrency, MCP and alert tests
+├── tests/                  # pytest: concurrency, MCP, alert and database wait tests
 ├── database/
 │   ├── init_db.py          # creates the DB and runs the scripts below
 │   ├── schema.sql          # tables, constraints, indexes
@@ -367,6 +368,7 @@ DB_NAME=InventoryDB
 DB_USER=sa
 DB_PASSWORD=YourStrong_Passw0rd
 DB_DRIVER=ODBC Driver 18 for SQL Server
+DB_TRUST_SERVER_CERTIFICATE=yes
 ```
 
 ### 3. Create the database
@@ -420,6 +422,7 @@ pytest -v
 | `tests/test_mcp_server.py` | 9 | no | Through a real MCP client: tools per role, refused calls, audit rows and outcomes |
 | `tests/test_mcp_db.py` | 3 | yes | Real stored procedures and ledger, the same plan committed from 5 threads at once, audit insert |
 | `tests/test_alerts.py` | 8 | no | When an alert is due (only when stock crosses below the reorder level), the JSON sent to a local fake webhook, nothing sent without a URL, no error when the webhook is down |
+| `tests/test_db_wait.py` | 8 | no | Keeps trying while the database wakes up, gives up with 503 after a minute, fails at once on a wrong password, never repeats a stock change |
 
 Tests that need SQL Server are **skipped**, not failed, when the database isn't reachable. With Docker Compose, run `docker compose up -d db` and set `DB_PORT=14333` in `.env` first. The tests that don't need a database use an in-memory fake store.
 
@@ -429,17 +432,20 @@ Tests that need SQL Server are **skipped**, not failed, when the database isn't 
 
 The API is set up to run on **Render** (Docker, free plan) with **Azure SQL Database**.
 
-1. **Create the database** in the Azure portal, then run `init_db.py` against it from your machine with the Azure values in `.env` (`DB_SERVER=<name>.database.windows.net`). When the server name ends in `.database.windows.net`, the script connects to that database directly and only runs the scripts; `--reset` isn't supported there.
-2. **Create the API service** on Render from `render.yaml`. It builds the `Dockerfile`, which installs ODBC Driver 18. Set these environment variables in Render:
+1. **Create the database** in the Azure portal. With the free offer, choose to pause the database when the monthly limit is reached, so it can't create charges.
+2. **Create the tables.** Put the Azure admin login in `.env`, with `DB_SERVER=<name>.database.windows.net` and `DB_TRUST_SERVER_CERTIFICATE=no`, and run `python database/init_db.py` from your machine. On Azure the script connects to that database directly and only runs the scripts; `--reset` isn't supported there.
+3. **Create the API's own database user.** Run `database/app_user.sql` in the portal's Query editor, after replacing the password. This user can read, run the stored procedures, and add categories and suppliers, but can't change stock directly or drop tables.
+4. **Create the API service** on Render from `render.yaml`. It builds the `Dockerfile`, which installs ODBC Driver 18. Set these environment variables in Render:
 
 | Variable | Value |
 |---|---|
-| `DB_SERVER`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` | Your Azure SQL details |
+| `DB_SERVER`, `DB_NAME` | Your Azure SQL server and database |
+| `DB_USER`, `DB_PASSWORD` | `inventory_app` and its password, not the admin login |
 | `ALLOWED_ORIGINS` | The deployed frontend URL(s), comma-separated, for CORS |
 
-3. **Deploy the frontend** (`web/`) and set `NEXT_PUBLIC_API_URL` to the Render API URL and `NEXT_PUBLIC_SITE_URL` to the frontend's own URL.
+5. **Deploy the frontend** (`web/`) and set `NEXT_PUBLIC_API_URL` to the Render API URL and `NEXT_PUBLIC_SITE_URL` to the frontend's own URL.
 
-On the free plan the API sleeps when idle, so the first request after a while is slow.
+**Slow first visit.** On the free plans both the API and the database sleep when idle. The API waits up to a minute for the database to wake up, then returns 503. The web app keeps retrying reads for about two minutes and shows a "waking up" message. Requests that change data are never retried, so stock can't be issued twice.
 
 ---
 
@@ -557,8 +563,8 @@ erDiagram
 ## Known limitations
 
 - **No authentication.** Anyone who can reach the app can change data, and the stock ledger records what changed and when, but not who.
-- **Limited automated tests.** `pytest` covers stock concurrency and the MCP server; the API routes and the frontend were checked by type checking, linting, production builds and manual testing.
-- **Development-only database settings.** The app connects as `sa` with `TrustServerCertificate=yes`. A real deployment should use a dedicated login with only the permissions it needs, and a trusted TLS certificate.
+- **Limited automated tests.** `pytest` covers stock concurrency, the MCP server, alerts and the database wait; the API routes and the frontend were checked by type checking, linting, production builds and manual testing.
+- **Development-only database settings.** Locally the app connects as `sa` with `TrustServerCertificate=yes`. A deployment should use the limited user from `database/app_user.sql` and `DB_TRUST_SERVER_CERTIFICATE=no` (see [Deployment](#deployment)).
 - **SKUs of deleted products can't be reused.** Soft-deleted products keep their SKU, and the unique index still includes them.
 - **The ledger is add-only by convention.** No code updates or deletes movements, but no trigger or permission enforces it.
 - **History is capped.** The movements endpoint returns the latest 200 entries, with no paging.
@@ -577,7 +583,7 @@ erDiagram
 | `init` exits with a code other than 0 | Read its output with `docker compose logs init`; usually the password in `.env` is too weak or wrong |
 | Tests are skipped | SQL Server isn't reachable from your machine. Start it and check `DB_PORT` in `.env` (`14333` with Docker Compose) |
 | SQL Server container stops right after `docker run` | The password is too weak; check `docker logs inventory-sql` and use a stronger one |
-| API fails on startup with `Cannot open database "InventoryDB"` | Run `python database/init_db.py` |
+| API returns 503 after a minute and its log says `Cannot open database "InventoryDB"` | Run `python database/init_db.py` |
 | The frontend shows "ไม่สามารถโหลดข้อมูลสินค้าได้" | Make sure the API is running on port 8000 (or set `NEXT_PUBLIC_API_URL`), and open the frontend at `http://localhost:3000`, which is an allowed CORS origin in `main.py` |
 | Times from the API look 7 hours off | This is expected: the API returns UTC. The frontend converts to Bangkok time. |
 
