@@ -15,11 +15,11 @@ const NAV_ITEMS = [
 const isActive = (pathname: string, href: string) =>
   href === "/" ? pathname === "/" : pathname.startsWith(href);
 
-export function MainNav() {
+export function MainNav({ className }: { className?: string }) {
   const pathname = usePathname();
 
   return (
-    <nav aria-label="เมนูหลัก" className="flex items-center gap-1">
+    <nav aria-label="เมนูหลัก" className={cn("flex items-center gap-1", className)}>
       {NAV_ITEMS.map((item) => {
         const active = isActive(pathname, item.href);
         return (

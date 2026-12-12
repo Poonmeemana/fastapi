@@ -2,6 +2,8 @@
 
 A full-stack inventory management app: track products, receive and issue stock with a ledger of every quantity change, and view reports on low stock, inventory value and best-selling items.
 
+**[Try the live demo](https://inventory-system-t93q.vercel.app)**: no sign-in needed, and the data is fake, so feel free to change it. It runs on free hosting that sleeps when idle, so the first visit can take a minute or two.
+
 - **Backend:** FastAPI + SQL Server. Business rules live in T-SQL stored procedures.
 - **Frontend:** Next.js 16 (App Router) with TanStack Query, TanStack Table, react-hook-form, Zod, Zustand and shadcn/ui.
 - **UI language:** Thai (th-TH), with prices in THB and times in Asia/Bangkok.
