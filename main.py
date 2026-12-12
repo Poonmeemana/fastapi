@@ -1,16 +1,16 @@
 import os
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import contextmanager
 from typing import Iterator, NoReturn
 
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Response, status
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy import text
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
 import repository as repo
 from alerts import crossed_reorder_level, send_low_stock_alert
 from database import engine
+from db_wait import DatabaseUnavailable, connect_when_ready
 from models import (
     Category,
     CategoryCreate,
@@ -28,15 +28,7 @@ from models import (
 )
 
 
-@asynccontextmanager
-async def lifespan(_: FastAPI):
-    # เช็กการเชื่อมต่อตั้งแต่เริ่ม ถ้ายังไม่ได้สร้างฐานข้อมูล ให้รัน: python database/init_db.py
-    with engine.connect() as conn:
-        conn.execute(text("SELECT 1"))
-    yield
-
-
-app = FastAPI(title="Product Inventory API", lifespan=lifespan)
+app = FastAPI(title="Product Inventory API")
 
 app.add_middleware(
     CORSMiddleware,
@@ -73,8 +65,13 @@ def translate_db_error(exc: DBAPIError) -> NoReturn:
 @contextmanager
 def db() -> Iterator[Connection]:
     try:
-        with engine.connect() as conn:
+        with connect_when_ready(engine) as conn:
             yield conn
+    except DatabaseUnavailable as exc:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "ฐานข้อมูลกำลังเริ่มทำงาน กรุณาลองใหม่อีกครั้ง",
+        ) from exc
     except DBAPIError as exc:
         translate_db_error(exc)
 
