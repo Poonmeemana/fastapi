@@ -68,7 +68,7 @@ See [Database design](#database-design) and the full reference in [docs/database
 | Skill | How it's used in this project |
 |---|---|
 | **Docker / Docker Compose** | `Dockerfile` builds the API image with ODBC Driver 18; `docker-compose.yml` runs SQL Server, the database setup and the API together, with a named volume, a healthcheck and start order |
-| **Automated testing (pytest)** | A concurrency test (50 simultaneous issues on 10 units, never oversold), 23 tests for the MCP server, 8 for the instant alert and 7 for waiting on a sleeping database. See [Tests](#tests) |
+| **Automated testing (pytest)** | A concurrency test (50 simultaneous issues on 10 units, never oversold), 23 tests for the MCP server, 8 for the instant alert and 8 for waiting on a sleeping database. See [Tests](#tests) |
 | **Workflow automation (n8n)** | An instant alert (the API calls an n8n webhook when stock drops below the reorder level) and a daily 9:00 summary, both posted to Discord. See [Low-stock alerts](#low-stock-alerts-n8n) |
 | **AI integration (MCP)** | An MCP server lets AI assistants read stock and propose changes that a person confirms, with roles and an audit log |
 
@@ -422,7 +422,7 @@ pytest -v
 | `tests/test_mcp_server.py` | 9 | no | Through a real MCP client: tools per role, refused calls, audit rows and outcomes |
 | `tests/test_mcp_db.py` | 3 | yes | Real stored procedures and ledger, the same plan committed from 5 threads at once, audit insert |
 | `tests/test_alerts.py` | 8 | no | When an alert is due (only when stock crosses below the reorder level), the JSON sent to a local fake webhook, nothing sent without a URL, no error when the webhook is down |
-| `tests/test_db_wait.py` | 7 | no | Keeps trying while the database wakes up, gives up with 503 after a minute, fails at once on a wrong password, never repeats a stock change |
+| `tests/test_db_wait.py` | 8 | no | Keeps trying while the database wakes up, gives up with 503 after a minute, fails at once on a wrong password, never repeats a stock change |
 
 Tests that need SQL Server are **skipped**, not failed, when the database isn't reachable. With Docker Compose, run `docker compose up -d db` and set `DB_PORT=14333` in `.env` first. The tests that don't need a database use an in-memory fake store.
 
@@ -583,7 +583,7 @@ erDiagram
 | `init` exits with a code other than 0 | Read its output with `docker compose logs init`; usually the password in `.env` is too weak or wrong |
 | Tests are skipped | SQL Server isn't reachable from your machine. Start it and check `DB_PORT` in `.env` (`14333` with Docker Compose) |
 | SQL Server container stops right after `docker run` | The password is too weak; check `docker logs inventory-sql` and use a stronger one |
-| API requests fail with `Cannot open database "InventoryDB"` | Run `python database/init_db.py` |
+| API returns 503 after a minute and its log says `Cannot open database "InventoryDB"` | Run `python database/init_db.py` |
 | The frontend shows "ไม่สามารถโหลดข้อมูลสินค้าได้" | Make sure the API is running on port 8000 (or set `NEXT_PUBLIC_API_URL`), and open the frontend at `http://localhost:3000`, which is an allowed CORS origin in `main.py` |
 | Times from the API look 7 hours off | This is expected: the API returns UTC. The frontend converts to Bangkok time. |
 

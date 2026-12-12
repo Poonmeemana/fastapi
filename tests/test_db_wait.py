@@ -118,3 +118,9 @@ def test_not_enough_stock_is_409_and_never_retried(api, monkeypatch):
     monkeypatch.setattr(main.repo, "issue_stock", issue_stock)
     assert client.post("/products/1/issue", json={"quantity": 9999}).status_code == 409
     assert len(calls) == 1
+
+
+def test_database_still_opening_is_retried():
+    # Seen when SQL Server is already up but InventoryDB is not open yet.
+    opening = db_error("('42000', 'Cannot open database \"InventoryDB\" requested by the login. (4060)')")
+    assert connect(FakeEngine(opening)) == "connection"

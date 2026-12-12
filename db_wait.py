@@ -15,9 +15,10 @@ from sqlalchemy.exc import TimeoutError as PoolTimeout
 
 logger = logging.getLogger(__name__)
 
-# Azure SQL's temporary errors, then ODBC codes for "can't reach the server" and "timed out".
+# Database paused (40613) or still opening (4060), other temporary Azure SQL errors,
+# then ODBC codes for "can't reach the server" and "timed out".
 TRANSIENT_CODES = (
-    "40613", "40197", "40501", "49918", "49919", "49920", "4221",
+    "40613", "4060", "40197", "40501", "49918", "49919", "49920", "4221",
     "08001", "08S01", "HYT00", "HYT01",
 )
 
